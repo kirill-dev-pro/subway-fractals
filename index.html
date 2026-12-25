@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#02070d" />
+    <title>Subway Fractals</title>
+    <meta name="description" content="Бесконечный раннер в шахте, где поезда идут по полу, стенам и потолку, а низ там, где ты бежишь." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23020a14'/><g fill='none' stroke='%239fe4ff'><path d='M3 3h26v26H3z' stroke-width='3' opacity='.45'/><path d='M9 9h14v14H9z' stroke-width='2.5' opacity='.75'/></g><path d='M13 13h6v6h-6z' fill='%23fff'/></svg>" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body data-screen="menu">
+    <canvas id="view" aria-label="Игра"></canvas>
+
+    <section class="hud" aria-hidden="true">
+      <div class="run">
+        <div id="score">0</div>
+        <div id="mult"><b></b><i></i></div>
+      </div>
+      <div class="charge"><span id="charge-label">Заряд</span><i id="charge"></i></div>
+    </section>
+    <div id="hint" role="status"><kbd></kbd><span></span></div>
+    <div id="depth" aria-hidden="true"></div>
+
+    <main class="menu">
+      <h1>Subway<br />Fractals</h1>
+      <p>Поезда идут по полу, стенам и&nbsp;потолку. Низ там, где&nbsp;ты&nbsp;бежишь.</p>
+      <button id="start">Бежать</button>
+      <dl class="keys">
+        <div><dt>← →</dt><dd>Сменить путь. С&nbsp;крайнего пути&nbsp;— на&nbsp;стену</dd></div>
+        <div><dt>↑</dt><dd>Прыжок. Ещё раз в&nbsp;воздухе&nbsp;— на&nbsp;потолок</dd></div>
+        <div><dt>↓</dt><dd>Подкат</dd></div>
+      </dl>
+    </main>
+
+    <main class="over" aria-live="polite">
+      <h2 id="cause"></h2>
+      <div id="total"></div>
+      <p id="stats"></p>
+      <button id="again">Ещё раз</button>
+    </main>
+
+    <main class="paused"><h2>Пауза</h2><button id="resume">Дальше</button></main>
+
+    <nav>
+      <button id="mute" aria-pressed="false">Звук</button>
+      <button id="pause">Пауза</button>
+    </nav>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
