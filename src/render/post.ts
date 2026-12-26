@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { Grade } from "./pool";
 import { LITE } from "./quality";
+import { UNPACK } from "./shader";
 
 const QUAD = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const LEVELS = 5, SAMPLES = LITE ? 2 : 4; // how many times an edge is looked at
@@ -76,7 +77,7 @@ const CORNERS = /* glsl */ `varying vec2 vUv; ${DEPTH} uniform vec2 lens;
   }`;
 
 const FINAL_CITY = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays, ao; uniform float time, pulse, red, flash, dim, rush, expo; uniform vec3 glow;
-  ${DEPTH} ${HASH}
+  ${DEPTH} ${HASH} ${UNPACK}
   #define RUN ${LITE ? 4 : 7}
   vec3 film(vec3 v) { // AgX, after Troy Sobotka
     v = mat3(0.842479062, 0.042328242, 0.042375655, 0.0784336, 0.878468636, 0.0784336, 0.079223745, 0.079166127, 0.879142974) * v;
@@ -92,7 +93,7 @@ const FINAL_CITY = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, ray
     float seed = hash(gl_FragCoord.xy + fract(time) * 61.0);
     // the shutter is open for a moment: the sides of the frame run
     vec3 col = vec3(0.0); vec2 run = c * smoothstep(0.02, 0.4, r2) * (0.026 * rush + pulse * 0.05);
-    for (int i = 0; i < RUN; i++) col += min(texture2D(t, uv - run * ((float(i) + seed) / float(RUN))).rgb, 30.0);
+    for (int i = 0; i < RUN; i++) col += min(unpack(texture2D(t, uv - run * ((float(i) + seed) / float(RUN))).rgb), 30.0);
     float shade = 0.0; // corners are in shade; the grain of that is smoothed over four looks
     for (int k = 0; k < 4; k++) shade += texture2D(ao, uv - run * 0.5 + px * 2.0 * vec2(float(k % 2) * 2.0 - 1.0, float(k / 2) * 2.0 - 1.0)).r * 0.25;
     col *= shade / float(RUN);
@@ -105,7 +106,49 @@ const FINAL_CITY = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, ray
     float l = dot(col, vec3(0.3, 0.6, 0.1));
     col = mix(col, col * col * (3.0 - 2.0 * col), 0.45); // printed on film: more contrast, cold shadows, warm lights
     col *= mix(vec3(0.86, 1.0, 1.16), vec3(1.07, 1.0, 0.9), smoothstep(0.08, 0.72, l));
-    col += (seed - 0.5) * 0.045 * (1.0 - 0.6 * l);
+    col = clamp(col, 0.0, 1.0);
+    gl_FragColor = vec4(col, dot(col, vec3(0.299, 0.587, 0.114))); // how light it is, for the pass that smooths
+  }`;
+
+/**
+ * Stairs that are left in the finished picture: on edges inside a surface, where the first smoothing
+ * does not look, and on those it has too few looks for. After FXAA by Timothy Lottes: find the edge
+ * a pixel lies on, walk along it both ways to its ends, and move the pixel across it by as much as
+ * the nearer end is close. The grain of the film comes after, or it would be taken for edges.
+ */
+const SMOOTH = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float time;
+  ${HASH}
+  #define WALK ${LITE ? 6 : 10}
+  float light(vec2 at) { return texture2D(t, at).a; }
+  void main() {
+    vec4 mid = texture2D(t, vUv); vec3 col = mid.rgb;
+    float m = mid.a, n = light(vUv + vec2(0.0, px.y)), s = light(vUv - vec2(0.0, px.y)), e = light(vUv + vec2(px.x, 0.0)), w = light(vUv - vec2(px.x, 0.0));
+    float low = min(m, min(min(n, s), min(e, w))), high = max(m, max(max(n, s), max(e, w))), span = high - low;
+    if (span > max(0.04, high * 0.125)) {
+      float ne = light(vUv + px), nw = light(vUv + vec2(-px.x, px.y)), se = light(vUv + vec2(px.x, -px.y)), sw = light(vUv - px);
+      float across = abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e);
+      float along = abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
+      bool flat_ = across >= along; // the edge lies flat: its steps go up and down
+      float a = flat_ ? s : w, b = flat_ ? n : e, da = abs(a - m), db = abs(b - m);
+      float side = da >= db ? -1.0 : 1.0, mean = 0.5 * ((da >= db ? a : b) + m), jump = 0.25 * max(da, db);
+      float step_ = side * (flat_ ? px.y : px.x);
+      vec2 on = vUv + (flat_ ? vec2(0.0, step_) : vec2(step_, 0.0)) * 0.5, go = flat_ ? vec2(px.x, 0.0) : vec2(0.0, px.y);
+      vec2 p = on - go, q = on + go; float ep = light(p) - mean, eq = light(q) - mean;
+      bool fp = abs(ep) >= jump, fq = abs(eq) >= jump;
+      for (int i = 0; i < WALK; i++) {
+        if (fp && fq) break;
+        float far = i < 2 ? 1.0 : i < 4 ? 2.0 : i < 6 ? 4.0 : 8.0;
+        if (!fp) { p -= go * far; ep = light(p) - mean; fp = abs(ep) >= jump; }
+        if (!fq) { q += go * far; eq = light(q) - mean; fq = abs(eq) >= jump; }
+      }
+      float dp = flat_ ? vUv.x - p.x : vUv.y - p.y, dq = flat_ ? q.x - vUv.x : q.y - vUv.y;
+      float end = dp < dq ? ep : eq, shift = 0.5 - min(dp, dq) / (dp + dq);
+      if ((end < 0.0) == (m < mean)) shift = 0.0; // the edge turns away at that end: this pixel is on its far side
+      float lone = clamp(abs((2.0 * (n + s + e + w) + ne + nw + se + sw) / 12.0 - m) / span, 0.0, 1.0); // a pixel unlike all round it
+      lone = lone * lone * (3.0 - 2.0 * lone); shift = max(shift, lone * lone * 0.6);
+      col = texture2D(t, vUv + (flat_ ? vec2(0.0, step_) : vec2(step_, 0.0)) * shift).rgb;
+    }
+    col += (hash(gl_FragCoord.xy + fract(time) * 61.0) - 0.5) * 0.045 * (1.0 - 0.6 * dot(col, vec3(0.3, 0.6, 0.1)));
     gl_FragColor = vec4(col, 1.0);
   }`;
 
@@ -124,7 +167,8 @@ export class Post {
   private finals: Record<Grade, THREE.ShaderMaterial>;
   private brush: THREE.ShaderMaterial;
   private corners: THREE.ShaderMaterial;
-  private extra: Partial<Record<"dab" | "ao", THREE.WebGLRenderTarget>> = {};
+  private smooth: THREE.ShaderMaterial;
+  private extra: Partial<Record<"dab" | "ao" | "print", THREE.WebGLRenderTarget>> = {};
 
   private w = 1;
   private h = 1;
@@ -142,9 +186,11 @@ export class Post {
     this.rays = [rt(), rt()];
     const pass = (uniforms: Record<string, THREE.IUniform>, fragmentShader: string, extra = {}) =>
       new THREE.ShaderMaterial({ uniforms, vertexShader: QUAD, fragmentShader, depthTest: false, depthWrite: false, ...extra });
-    this.down = pass({ t: { value: null }, px: { value: new THREE.Vector2() }, first: { value: 0 } }, /* glsl */ `
-      varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float first;
-      vec3 s(float x, float y) { vec3 c = min(texture2D(t, vUv + vec2(x, y) * px).rgb, 12.0);
+    this.down = pass({ t: { value: null }, px: { value: new THREE.Vector2() }, first: { value: 0 }, packed: { value: 0 } }, /* glsl */ `
+      varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float first, packed; ${UNPACK}
+      vec3 s(float x, float y) { vec3 c = texture2D(t, vUv + vec2(x, y) * px).rgb;
+        if (first * packed > 0.5) c = unpack(c);
+        c = min(c, 12.0);
         if (first > 0.5) { float l = max(c.r, max(c.g, c.b)); c *= smoothstep(0.35, 1.3, l); } return c; }
       void main() {
         vec3 c = s(0.0, 0.0) * 4.0 + s(-1.0, -1.0) + s(1.0, -1.0) + s(-1.0, 1.0) + s(1.0, 1.0);
@@ -178,6 +224,7 @@ export class Post {
     const deep = { depth: this.depth, px: this.px };
     this.brush = pass({ t: { value: null }, ...deep }, BRUSH);
     this.corners = pass({ ...deep, lens: { value: new THREE.Vector2(1, 1) } }, CORNERS);
+    this.smooth = pass({ t: { value: null }, px: this.px, time: film.time }, SMOOTH);
     this.finals = {
       wind: pass({ ...film, ...deep }, FINAL_WIND),
       city: pass({ ...film, ...deep, ao: { value: null }, rush: this.rush, expo: this.expo }, FINAL_CITY),
@@ -220,6 +267,8 @@ export class Post {
     this.depth.value = depthTexture;
     if (grade === "wind") this.extra.dab = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
     if (grade === "city") this.extra.ao = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+    if (grade === "city") this.extra.print = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+    this.down.uniforms.packed.value = grade === "city" ? 1 : 0; // the city squeezes its light, see PACK
   }
 
   size(w: number, h: number) {
@@ -228,6 +277,7 @@ export class Post {
     this.px.value.set(1 / w, 1 / h);
     this.extra.dab?.setSize(w, h);
     this.extra.ao?.setSize(w >> 1, h >> 1);
+    this.extra.print?.setSize(w, h);
     this.mips.forEach((m, i) => m.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1))));
     for (const r of this.rays) r.setSize(Math.max(2, w >> 2), Math.max(2, h >> 2));
     this.shaft.uniforms.aspect.value = w / h;
@@ -284,6 +334,9 @@ export class Post {
     f.t.value = picture;
     f.bloom.value = this.mips[0].texture;
     f.rays.value = this.rays[1].texture;
-    this.draw(this.final, null);
+    if (!this.extra.print) return this.draw(this.final, null);
+    this.draw(this.final, this.extra.print);
+    this.smooth.uniforms.t.value = this.extra.print.texture;
+    this.draw(this.smooth, null);
   }
 }

@@ -5,6 +5,8 @@ import type { Kit } from "../pool";
 
 /** Photographed surfaces, in the order they are packed (public/city). */
 const CONCRETE = 0, PALE = 1, BALLAST = 2, RUST = 3, STEEL = 4, TAR = 5, CLOTH = 6, WORN = 7, BRICK = 8, SLATE = 9, UMBER = 10, OFFICE = 11;
+/** Not a photograph: stone with sleepers painted on it, put together when the pictures load. The lit windows of the houses follow it. */
+const BED = 12;
 const of = (layer: number, r = 1, g = r, b = r) => [r, g, b, layer];
 /** Metres a picture covers, how metallic it is, kind. */
 const M = { wall: [3, 0] as Mat, stones: [2, 0] as Mat, rust: [1.5, 0.2] as Mat, bright: [0.8, 1] as Mat, panel: [2.2, 0.85] as Mat, paint: [2.4, 0.25] as Mat, cloth: [0.35, 0] as Mat, front: [18, 0, FACADE] as Mat, office: [28, 0, FACADE] as Mat, glass: [3, 0, GLASS] as Mat };
@@ -23,11 +25,12 @@ function strip() {
   // a bed of broken stone between two kerbs
   const bed: [number, number][] = [[-2, 0], [-1.72, 0.02], [-1.42, 0.13], [1.42, 0.13], [1.72, 0.02], [2, 0]];
   for (let i = 0; i + 1 < bed.length; i++) { const [a, y] = bed[i], [b, z] = bed[i + 1], kerb = i === 0 || i === 4; g.with(kerb ? pale : stones).quad([a, y, 0], [b, z, 0], [b, z, -L], [a, y, -L], kerb ? M.wall : M.stones); }
-  const plainer = far() > 0; // from afar: no loose stones, no clips, sleepers as planks
+  const plainer = far() > 0; // from afar: no loose stones, no clips, and the sleepers are painted on the bed
+  if (plainer) g.with(of(BED, 1.02, 1, 0.98)).quad([-1.28, 0.2, 0], [1.28, 0.2, 0], [1.28, 0.2, -L], [-1.28, 0.2, -L], M.stones).with(stones).quad([-1.42, 0.13, 0], [-1.28, 0.2, 0], [-1.28, 0.2, -L], [-1.42, 0.13, -L], M.stones).quad([1.28, 0.2, 0], [1.42, 0.13, 0], [1.42, 0.13, -L], [1.28, 0.2, -L], M.stones);
   if (!plainer) for (let i = 0; i < 46; i++) { const x = (r() - 0.5) * 3, z = -r() * L; if (Math.abs(Math.abs(x) - 0.85) > 0.13) g.with(of(BALLAST, 0.8 + r() * 0.5)).ball([x, 0.13, z], 0.045 + r() * 0.05, M.stones, 0, [1.2, 0.7, 1]); }
   for (let i = 0; i < 9; i++) { // concrete sleepers, waisted in the middle
     const z = -0.333 - i * 0.6667;
-    if (plainer) { g.with(pale).box(-1.28, 1.28, 0.1, 0.2, z - 0.13, z + 0.13, M.wall); continue; }
+    if (plainer) break;
     g.with(pale).loft([{ z: z + 0.13, pts: [[-1.28, 0.1], [1.28, 0.1], [1.26, 0.21], [0.55, 0.2], [0.3, 0.17], [-0.3, 0.17], [-0.55, 0.2], [-1.26, 0.21]] }, { z: z - 0.13, pts: [[-1.28, 0.1], [1.28, 0.1], [1.26, 0.21], [0.55, 0.2], [0.3, 0.17], [-0.3, 0.17], [-0.55, 0.2], [-1.26, 0.21]] }], M.wall);
     for (const x of [-0.85, 0.85]) for (const s of [-1, 1]) g.with(rust).box(x + s * 0.13 - 0.04, x + s * 0.13 + 0.04, 0.2, 0.245, z - 0.055, z + 0.055, M.rust);
   }
@@ -46,7 +49,8 @@ function joint(v: 0 | 1 | 2) {
   if (v === 0) for (let i = 0; i < 6; i++) g.with(of(PALE, 0.85 + r() * 0.2)).box(-0.3, 0.3, 0, 0.1 + r() * 0.012, -i - 0.985, -i - 0.015, M.wall); // lids of the cable duct
   if (v === 1) { for (const x of [-0.18, 0, 0.18]) { pipe(g.with(black), [x, 0.09, 0], [x, 0.09, -L], 0.05, M.paint); } for (let i = 0; i < 4; i++) g.with(steel).box(-0.3, 0.3, 0, 0.16, -0.8 - i * 1.5, -0.74 - i * 1.5, M.panel); }
   if (v === 2) {
-    for (let i = 0; i < 24; i++) g.with(steel).box(-0.32, 0.32, 0.02, 0.07, -0.1 - i * 0.245, -0.03 - i * 0.245, M.panel);
+    if (far()) g.with(of(STEEL, 0.4)).box(-0.32, 0.32, 0.02, 0.07, -L, 0, M.panel); // the bars of the grating run together
+    else for (let i = 0; i < 24; i++) g.with(steel).box(-0.32, 0.32, 0.02, 0.07, -0.1 - i * 0.245, -0.03 - i * 0.245, M.panel);
     g.box(-0.36, -0.32, 0, 0.09, -L, 0, M.panel).box(0.32, 0.36, 0, 0.09, -L, 0, M.panel);
     g.with(of(WORN, 0.75)).box(-0.22, 0.22, 0.05, 0.4, -4.4, -3.9, M.paint);
   }
@@ -54,15 +58,15 @@ function joint(v: 0 | 1 | 2) {
 }
 
 function rim(lamp: boolean) {
-  const g = new Geo();
+  const g = new Geo(), thin = far() ? 1.9 : 1, n = far() ? 4 : 6; // from afar a rail thinner than a pixel breaks into dashes: it is drawn thicker
   g.with(pale).quad([0, 0, 0], [0.2, 0, 0], [0.2, 0, -L], [0, 0, -L], M.wall).quad([0.2, 0.22, 0], [1.2, 0.22, 0], [1.2, 0.22, -L], [0.2, 0.22, -L], M.wall).quad([0.2, 0, 0], [0.2, 0.22, 0], [0.2, 0.22, -L], [0.2, 0, -L], M.wall);
   g.with(yellow).quad([0.24, 0.225, 0], [0.34, 0.225, 0], [0.34, 0.225, -L], [0.24, 0.225, -L], M.paint);
   g.with(concrete).box(1.2, 1.45, -0.9, 0.42, -L, 0, M.wall).quad([1.45, -0.9, 0], [0.9, LOW, 0], [0.9, LOW, -L], [1.45, -0.9, -L], M.wall).quad([0, LOW, -L], [0.9, LOW, -L], [0.9, LOW, 0], [0, LOW, 0], M.wall);
   for (let i = 0; i < 4; i++) g.with(steel).box(1.29, 1.35, 0.42, 1.18, -0.78 - i * 1.5, -0.72 - i * 1.5, M.panel);
-  for (const y of [0.78, 1.18]) pipe(g.with(steel), [1.32, y, 0], [1.32, y, -L], 0.026, M.panel, 6);
-  pipe(g.with(black), [1.5, -0.1, 0], [1.5, -0.1, -L], 0.06, M.paint, 6); pipe(g.with(rust), [1.52, -0.34, 0], [1.52, -0.34, -L], 0.09, M.rust, 8);
+  for (const y of [0.78, 1.18]) pipe(g.with(steel), [1.32, y, 0], [1.32, y, -L], 0.026 * thin, M.panel, n);
+  pipe(g.with(black), [1.5, -0.1, 0], [1.5, -0.1, -L], 0.06, M.paint, n); pipe(g.with(rust), [1.52, -0.34, 0], [1.52, -0.34, -L], 0.09, M.rust, n + 2);
   if (lamp) {
-    g.with(dark); pipe(g, [1.32, 0.4, -3], [1.32, 3.1, -3], 0.045, M.panel, 8); pipe(g, [1.32, 3.1, -3], [0.75, 3.35, -3], 0.035, M.panel, 6);
+    g.with(dark); pipe(g, [1.32, 0.4, -3], [1.32, 3.1, -3], 0.045 * thin, M.panel, n + 2); pipe(g, [1.32, 3.1, -3], [0.75, 3.35, -3], 0.035 * thin, M.panel, n);
     g.box(0.35, 0.85, 3.3, 3.38, -3.12, -2.88, M.panel).with(lampInk).box(0.4, 0.8, 3.27, 3.3, -3.09, -2.91, [1, 1, LAMP]);
   }
   return g.build();
@@ -117,7 +121,7 @@ function high() { // a gantry with a height bar
 function ramp() {
   const g = new Geo(), len = -10, y = 3.4, at = (x: number, t: number, o = 0): P3 => [x, y * t + 0.03 + o, len * t];
   for (let i = 0; i < 5; i++) g.with(of(STEEL, 0.42 + (i % 2) * 0.05)).quad(at(-1.5, i / 5), at(1.5, i / 5), at(1.5, (i + 0.995) / 5), at(-1.5, (i + 0.995) / 5), M.panel);
-  for (let i = 0; i < 38; i++) g.with(steel).quad(at(-1.42, i / 38, 0.012), at(1.42, i / 38, 0.012), at(1.42, i / 38 + 0.006, 0.024), at(-1.42, i / 38 + 0.006, 0.024), M.panel);
+  if (!far()) for (let i = 0; i < 38; i++) g.with(steel).quad(at(-1.42, i / 38, 0.012), at(1.42, i / 38, 0.012), at(1.42, i / 38 + 0.006, 0.024), at(-1.42, i / 38 + 0.006, 0.024), M.panel);
   for (const x of [-1.5, 1.42]) { g.with(yellow).quad(at(x, 0, 0.03), at(x + 0.08, 0, 0.03), at(x + 0.08, 1, 0.03), at(x, 1, 0.03), M.paint); for (let i = 1; i <= 6; i++) g.with(steel).box(x, x + 0.08, 0, (y * i) / 6, (len * i) / 6, (len * i) / 6 + 0.1, M.panel); for (let i = 1; i < 6; i++) pipe(g, [x + 0.04, (y * i) / 6, (len * i) / 6], [x + 0.04, 0.05, (len * (i + 1)) / 6], 0.03, M.panel, 5); }
   for (let i = 0; i < 4; i++) { const a = 0.18 + i * 0.2; g.with(white).quad(at(-0.95, a - 0.07, 0.035), at(0, a, 0.035), at(0, a + 0.045, 0.035), at(-0.95, a - 0.025, 0.035), [1, 1, STRIP]).quad(at(0, a, 0.035), at(0.95, a - 0.07, 0.035), at(0.95, a - 0.025, 0.035), at(0, a + 0.045, 0.035), [1, 1, STRIP]); }
   return g.build();
@@ -234,4 +238,4 @@ export function flyover() {
   g.with(concrete).box(-2.6, 2.6, -3.4, -2, -16.2, -13.8, M.wall).box(-1.1, 1.1, -70, -3.4, -15.9, -14.1, M.wall);
   return g.build();
 }
-export { CLOTH, M, of, WORN };
+export { BALLAST, BED, CLOTH, M, of, PALE, WORN };

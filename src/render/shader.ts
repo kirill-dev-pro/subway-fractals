@@ -299,6 +299,16 @@ export function solid(curved: boolean, fx = new THREE.Vector3(0, 1, 1)) {
   });
 }
 
+/**
+ * Edges are averaged before the tone curve, and next to a sun or a lamp the average of light is all
+ * light: the edge stays a stair. A world may squeeze what it draws below one and let the stage open
+ * it again; drawn so, light is added by `screened`, which cannot go past one.
+ */
+export const PACK = /* glsl */ `vec3 pack(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }`;
+export const UNPACK = /* glsl */ `vec3 unpack(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 0.012); }`;
+const screened = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor } as const;
+const added = { blending: THREE.AdditiveBlending } as const;
+
 /** A sky is drawn after everything solid and behind it, so only the part that shows is worked out. */
 export const DOME_VERT = /* glsl */ `varying vec3 vD;
   void main() { vD = position; gl_Position = (projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0)).xyww; }`;
@@ -312,9 +322,9 @@ export function backdrop() {
 }
 
 /** Additive cones in front of headlights. */
-export function beam() {
+export function beam(packed = false) {
   return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { ...U },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, ...(packed ? screened : added), uniforms: { ...U },
     vertexShader: /* glsl */ `attribute vec3 aFx; varying float vA; varying vec3 vN, vV; varying float vE;
       void main() {
         vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
@@ -323,18 +333,19 @@ export function beam() {
         vN = normalize(mat3(instanceMatrix) * normal); vV = normalize(b - cameraPosition);
         gl_Position = projectionMatrix * viewMatrix * vec4(b, 1.0);
       }`,
-    fragmentShader: /* glsl */ `varying float vA, vE; varying vec3 vN, vV; uniform float uHalo;
+    fragmentShader: /* glsl */ `varying float vA, vE; varying vec3 vN, vV; uniform float uHalo; ${PACK}
       void main() {
         float rim = pow(abs(dot(normalize(vN), vV)), 1.5);
-        gl_FragColor = vec4(vec3(1.0, 0.95, 0.86) * vE * uHalo * 0.16 * rim * vA * vA, 1.0);
+        vec3 c = vec3(1.0, 0.95, 0.86) * vE * uHalo * 0.16 * rim * vA * vA;
+        gl_FragColor = vec4(${packed ? "pack(c)" : "c"}, 1.0);
       }`,
   });
 }
 
 /** Round glints that stay visible through the haze. */
-export function flare() {
+export function flare(packed = false) {
   return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { ...U },
+    transparent: true, depthWrite: false, ...(packed ? screened : added), uniforms: { ...U },
     vertexShader: /* glsl */ `attribute vec3 aFx; varying vec2 vUv; varying vec3 vFx; varying float vD;
       void main() {
         vec4 v = viewMatrix * vec4(instanceMatrix[3].xyz, 1.0);
@@ -342,11 +353,11 @@ export function flare() {
         v.xy += position.xy * length(instanceMatrix[0].xyz) * (1.0 + vD * 0.006);
         vUv = uv * 2.0 - 1.0; vFx = aFx; gl_Position = projectionMatrix * v;
       }`,
-    fragmentShader: /* glsl */ `varying vec2 vUv; varying vec3 vFx; varying float vD; uniform vec3 uAccent; uniform float uHalo;
+    fragmentShader: /* glsl */ `varying vec2 vUv; varying vec3 vFx; varying float vD; uniform vec3 uAccent; uniform float uHalo; ${PACK}
       void main() {
         float r = length(vUv), g = pow(max(0.0, 1.0 - r), 3.0) + 0.25 * smoothstep(0.16, 0.05, r);
-        vec3 c = mix(vec3(1.0, 0.95, 0.88), uAccent, vFx.x);
-        gl_FragColor = vec4(c * g * vFx.y * uHalo * exp(-vD * 0.006), 1.0);
+        vec3 c = mix(vec3(1.0, 0.95, 0.88), uAccent, vFx.x) * g * vFx.y * uHalo * exp(-vD * 0.006);
+        gl_FragColor = vec4(${packed ? "pack(c)" : "c"}, 1.0);
       }`,
   });
 }
