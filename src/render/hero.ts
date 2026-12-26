@@ -375,6 +375,9 @@ export class Hero {
     this.root.traverse((o) => { o.frustumCulled = false; });
   }
 
+  /** She is somewhere else all at once: what hangs from her comes with her as it hung, and is not whipped after her. */
+  carry(by: THREE.Vector3) { for (const p of this.pts) p.add(by); for (const p of this.was) p.add(by); }
+
   update(o: Frame) {
     const { dt, time } = o, B = this.blend, sin = Math.sin, cos = Math.cos;
     for (const p of Object.keys(B) as Pose[]) B[p] += ((p === o.pose ? 1 : 0) - B[p]) * Math.min(1, dt * (o.quick ? 55 : 16));

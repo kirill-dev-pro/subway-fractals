@@ -26,8 +26,8 @@ export interface Ground {
   /**
    * Moves are made at once, and each one ends the one before it: a jump is a low hop that clears a
    * barrier within hundredths of a second, hangs and comes down on the next beat; a second jump or a
-   * slide can be made in the air, a step aside is over in a tenth of a second. Gravity does not turn
-   * in such a run.
+   * slide can be made in the air, and a step aside is no step: she is on the next track at once.
+   * Gravity does not turn in such a run.
    */
   quick?: boolean;
 }
@@ -45,8 +45,8 @@ export const SLIDE = 0.62;
 export const CHARGE = 80;
 const NOTE_CHARGE = 12;
 const LANE_SPEED = 23;
-// a quick runner: metres a second aside, the time a jump takes to cover most of its height, and how fast a slide comes down from the air
-const DASH = 45, RISE = 0.035, SLAM = 70;
+// a quick runner: the time a jump takes to cover most of its height, and how fast a slide comes down from the air
+const RISE = 0.035, SLAM = 70;
 /** How high a quick jump goes: over a barrier and little more. She draws her legs up; she does not fly. */
 export const HOP = 1.3;
 const HALF = 0.4;
@@ -235,7 +235,7 @@ export class Runner {
     }
 
     const u0 = this.u, h0 = this.h;
-    const want = laneU(this.lane), move = (this.quick ? DASH : LANE_SPEED) * dt;
+    const want = laneU(this.lane), move = this.quick ? Infinity : LANE_SPEED * dt;
     this.u = Math.abs(want - this.u) <= move ? want : this.u + Math.sign(want - this.u) * move;
 
     const near = this.ground.around(this.s);

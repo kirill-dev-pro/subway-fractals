@@ -115,8 +115,8 @@ test("a quick move ends the one before it: a slide from the air, a jump from a s
   expect(r.h).toBeCloseTo(HOP, 1); // no higher than one jump
   go(0.3, "up"); go(0.3, "up"); go(AIR + 0.05);
   expect([r.grounded, r.face, r.dead]).toEqual([true, 0, false]); // and gravity stays where it is
-  go(0.05, "right");
-  expect(r.u).toBeGreaterThan(2); // a step aside is half made in a twentieth of a second
+  go(1 / 120, "right");
+  expect(r.u).toBe(4); // a step aside is no step: she is on the next track at once
   go(SLIDE + 0.02, "down");
   expect(r.slide).toBe(0);
 });

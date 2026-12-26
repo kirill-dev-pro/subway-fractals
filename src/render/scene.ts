@@ -22,6 +22,8 @@ const SPIN = new THREE.Vector3(0.2, 1, 0).normalize();
 const TURNED = Object.fromEntries((["up", "left", "down", "right"] as Input[]).map((k, i) => [k, new THREE.Matrix4().makeRotationZ((i * Math.PI) / 2)])) as Record<Input, THREE.Matrix4>;
 
 /** `s` is how far the run is, `t` how long it has lasted by its own clock: the one the music is counted on. */
+/** Seconds the light of a blink lasts. */
+const BLINK = 0.22;
 export interface View { track: Track; runner: Runner; music: Music; s: number; t: number; phase: number; menu: number; deadFor: number }
 
 export class Stage {
@@ -40,6 +42,10 @@ export class Stage {
   private pop = 0;
   private tilt = 0;
   private hop = 0;
+  /** A quick step aside is a blink: she is gone from one track and on the next. Where from and to, and how long ago. */
+  private blinks: { x0: number; y0: number; x1: number; y1: number; age: number }[] = [];
+  private wasU = 0;
+  private wasFace = -1;
   private skyRoll = 0; // the sky follows gravity too, only later
   private camPos = new THREE.Vector2(0, -3);
   private waveAge = 9;
@@ -106,6 +112,7 @@ export class Stage {
   reset(runner: Runner) {
     this.roll = this.rollTo = this.skyRoll = (runner.face * Math.PI) / 2;
     this.rollV = this.shake = this.pulse = this.pop = this.tilt = this.hop = 0;
+    this.blinks.length = 0; this.wasFace = -1;
     this.camPos.set(runner.x, runner.y);
     this.fall.set(0, 0, 0);
     this.waveAge = 9;
@@ -222,10 +229,20 @@ export class Stage {
     const turning = Math.abs(this.rollTo - this.roll) > 0.5;
     const pose: Pose = runner.dead ? "fall" : runner.slide > 0 ? "slide" : runner.grounded ? "run" : turning ? "turn" : runner.quick ? "tuck" : "air";
     let lean = (laneU(runner.lane) - runner.u) * -0.075 * (1 + 1.3 * hero.ride);
-    if (runner.quick) { // a quick step aside is over in a moment: she leans into it at once and comes upright after it
-      this.tilt += (lean - this.tilt) * ease(Math.abs(lean) > Math.abs(this.tilt) ? 22 : 8, dt);
+    if (runner.quick) {
+      // she is on the next track between two pictures. What shows that she went: a streak of light from where she was, a flash where she is, and a lean she comes out of
+      const by = runner.u - this.wasU;
+      if (this.wasFace === runner.face && Math.abs(by) > 2 && !runner.dead) {
+        const h = runner.h - H + 0.95, at = (u: number) => [across[0] * u + n[0] * h, across[1] * u + n[1] * h];
+        const [x0, y0] = at(this.wasU), [x1, y1] = at(runner.u);
+        this.blinks.push({ x0, y0, x1, y1, age: 0 });
+        hero.carry(this.p.set(across[0] * by, across[1] * by, 0)); // her plait comes with her: it is not dragged across the tracks
+        this.tilt = -0.2 * Math.sign(by);
+      }
+      this.tilt += (lean - this.tilt) * ease(8, dt);
       lean = this.tilt;
     }
+    this.wasU = runner.u; this.wasFace = runner.face;
     this.pop *= Math.exp(-dt * 9);
     if (runner.dead) {
       this.lift.x -= n[0] * 16 * dt; this.lift.y -= n[1] * 16 * dt;
@@ -242,7 +259,8 @@ export class Stage {
     const since = (i: number) => Math.max(0, v.t - v.music.last[i]), board = runner.charge >= CHARGE && !runner.dead;
     hero.update({
       dt, time, pose, quick: runner.quick, step: v.t / BEAT, board, dead: runner.dead, up: this.up.set(-Math.sin(this.roll), Math.cos(this.roll), 0),
-      glow: v.music.levels.map((l, i) => (l ? 0.3 + 0.2 * l + 1.3 * Math.exp(-since(i) * 5) : 0)), kick: Math.exp(-since(6) * 6),
+      glow: v.music.levels.map((l, i) => (l ? 0.3 + 0.2 * l + 1.3 * Math.exp(-since(i) * 5) : 0)),
+      kick: Math.max(Math.exp(-since(6) * 6), ...this.blinks.map((b) => 1.2 * Math.exp(-b.age * 14))), // she arrives lit
     });
     this.world.trail.update(v.s, runner.x + n[0] * hero.hover, runner.y + n[1] * hero.hover, across[0], across[1], board && hero.ride > 0.7);
     U.uFeet.value.set(runner.x, runner.y, 0).add(this.fall);
@@ -423,6 +441,18 @@ export class Stage {
     if (ride > 0.5 && !runner.dead) { // what drives the board
       light(runner.x + n[0] * 0.17, runner.y + n[1] * 0.17, 0.5, 1.7, this.tone, 0.5 * ride);
       light(runner.x + n[0] * 0.17, runner.y + n[1] * 0.17, 0.5, 0.6, 6, 0.5 * ride);
+    }
+    this.blinks = this.blinks.filter((b) => (b.age += dt) < BLINK);
+    for (const b of this.blinks) {
+      // the streak goes out from the end she left; the flash where she came is over first
+      const k = 1 - b.age / BLINK;
+      for (let i = 0; i <= 8; i++) {
+        const f = i / 8, lit = Math.max(0, Math.min(1, k * 1.6 - (1 - f) * 0.6));
+        if (lit > 0) light(b.x0 + (b.x1 - b.x0) * f, b.y0 + (b.y1 - b.y0) * f, 0.1, 1.1 + 0.5 * f, i % 2 ? 6 : 1, lit * lit * (0.8 + 0.6 * f));
+      }
+      light(b.x0, b.y0, 0.1, 2.4 * k, 6, k * k * 0.5);
+      light(b.x1, b.y1, 0.1, 1.2 + b.age * 26, 1, k * k * 1.3, -1);
+      light(b.x1, b.y1, 0.1, 3.2, 6, k * k * k * 1.1);
     }
     this.bursts = this.bursts.filter((b) => (b.age += dt) < 0.6);
     for (const b of this.bursts) {
