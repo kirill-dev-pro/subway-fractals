@@ -3,7 +3,9 @@ import { DT, speedAt } from "./sim/frame";
 import { near } from "./sim/obstacle";
 import { CHARGE, type Input, Runner, type RunnerEvent } from "./sim/runner";
 import { type Hint, Pilot, Track } from "./sim/track";
+import type { Grade } from "./render/pool";
 import { Stage } from "./render/scene";
+import { THEMES } from "./theme";
 
 type Screen = "menu" | "run" | "over" | "paused";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -22,8 +24,9 @@ let screen: Screen = "menu";
 let track!: Track, runner!: Runner, pilot: Pilot | null = null;
 let sector = 0, time = 0, bank = 0, phase = 0, deadFor = 0, slowmo = 1, menu = 1, stride = 0, built = 0;
 let learned = store.get("learned") === "1";
+let theme: Grade = "tunnel", wanted: Grade = "tunnel", ready: (() => void) | null = null; // worn, asked for, waiting for the run to end
 
-function show(s: Screen) { screen = s; document.body.dataset.screen = s; }
+function show(s: Screen) { screen = s; document.body.dataset.screen = s; if (s !== "run") ready?.(); }
 
 function begin(demo: boolean, seed = (Math.random() * 2 ** 31) | 0) {
   track = new Track(seed);
@@ -34,7 +37,7 @@ function begin(demo: boolean, seed = (Math.random() * 2 ** 31) | 0) {
 }
 
 function start() {
-  if (screen === "run") return;
+  if (screen === "run" || wanted !== theme) return;
   sound.wake();
   begin(false);
   show("run");
@@ -46,9 +49,9 @@ function resume() { if (screen === "paused") { show("run"); sound.wake(); last =
 
 function finish(cause: "crash" | "void") {
   const total = Math.round(runner.score), best = Number(store.get("best") ?? 0);
-  $("cause").textContent = cause === "void" ? "Пустота" : "Удар";
+  $("cause").textContent = THEMES[theme][cause];
   $("total").textContent = number.format(total);
-  $("stats").textContent = `${number.format(runner.s)} м, осколков ${runner.coins}. ` + (total > best ? "Это рекорд" : `Рекорд ${number.format(best)}`);
+  $("stats").textContent = `${number.format(runner.s)} м, ${THEMES[theme].coins} ${runner.coins}. ` + (total > best ? "Это рекорд" : `Рекорд ${number.format(best)}`);
   if (total > best) store.set("best", String(total));
   if (runner.s > 420) { learned = true; store.set("learned", "1"); }
   setTimeout(() => { if (runner.dead && screen === "run") { show("over"); $("again").focus({ preventScroll: true }); } }, 900);
@@ -118,7 +121,7 @@ function paint() {
   hud.mult.style.setProperty("--v", String(Math.min(1, runner.multT / 7)));
   hud.charge.style.setProperty("--v", String(runner.charge / CHARGE));
   const full = runner.charge >= CHARGE;
-  if (hud.charge.parentElement!.classList.toggle("full", full) === full) $("charge-label").textContent = full ? "Выброс готов: спасёт один раз" : "Заряд";
+  if (hud.charge.parentElement!.classList.toggle("full", full) === full) $("charge-label").textContent = full ? THEMES[theme].full : "Заряд";
 }
 
 let last = performance.now();
@@ -159,7 +162,7 @@ function frame(now: number) {
     stage.flash = 1.1;
     if (!pilot) {
       const el = $("depth");
-      el.textContent = `Глубина ${sector + 1}`;
+      el.textContent = THEMES[theme].depth(sector + 1);
       el.classList.remove("on"); void el.offsetWidth; el.classList.add("on");
       sound.sectorUp();
     }
@@ -172,6 +175,55 @@ function frame(now: number) {
   const s = runner.dead ? runner.s : runner.s + speedAt(runner.s) * bank;
   stage.render({ track, runner, s, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time);
   if (screen === "run") paint();
+}
+
+// --- themes ---
+
+function dress(id: Grade) { // everything outside the canvas
+  const t = THEMES[id];
+  theme = sound.grade = id;
+  document.body.dataset.theme = id;
+  $("about").textContent = t.about;
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content = t.bar;
+}
+function waiting(on: boolean, note = "") {
+  document.body.classList.toggle("loading", on);
+  if (!on) document.body.classList.remove("dressing");
+  for (const id of ["start", "again"]) $<HTMLButtonElement>(id).disabled = on;
+  $("themes-note").textContent = note;
+}
+/** The old world runs on until the new one can be shown. */
+async function choose(id: Grade) {
+  wanted = id; ready = null;
+  $<HTMLInputElement>(`theme-${id}`).checked = true;
+  if (id === theme) { waiting(false); return; }
+  waiting(true, `${THEMES[id].name}: загружается…`);
+  try {
+    const change = await stage.wear(id);
+    if (wanted !== id) return; // another one was picked meanwhile
+    const now = () => {
+      ready = null;
+      change(); dress(id);
+      stage.setPalette(sector, 1); stage.flash = 0.8; last = performance.now();
+      store.set("theme", id);
+      waiting(false);
+    };
+    if (screen === "run") ready = now; else now();
+  } catch {
+    if (wanted !== id) return;
+    wanted = theme; dress(theme);
+    $<HTMLInputElement>(`theme-${theme}`).checked = true;
+    waiting(false, `«${THEMES[id].name}» не загрузился. Проверь сеть и\u00a0выбери ещё раз`);
+  }
+}
+for (const [id, t] of Object.entries(THEMES) as [Grade, (typeof THEMES)[Grade]][]) {
+  const label = document.createElement("label"), input = document.createElement("input"), img = document.createElement("img"), name = document.createElement("span");
+  Object.assign(input, { type: "radio", name: "theme", id: `theme-${id}`, value: id, checked: id === theme });
+  Object.assign(img, { src: t.thumb, alt: "", width: 144, height: 90 });
+  name.textContent = t.name;
+  input.onchange = () => void choose(id);
+  label.append(input, img, name);
+  $("themes-note").before(label);
 }
 
 // --- controls ---
@@ -224,10 +276,17 @@ window.addEventListener("resize", () => stage.resize());
 document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 
 begin(true);
+const kept = store.get("theme");
+if (kept && kept !== theme && Object.hasOwn(THEMES, kept)) { // nothing is shown before the chosen world is there
+  dress(kept as Grade); theme = sound.grade = "tunnel";
+  document.body.classList.add("dressing");
+  void choose(kept as Grade);
+}
 if (import.meta.env.DEV) {
   // for looking at a given place: __game.jump(seed, metres) runs there by itself
   Object.assign(window, { __game: {
     get runner() { return runner; }, get track() { return track; }, stage,
+    theme: choose,
     jump(seed: number, metres: number, screenName: Screen = "run") {
       begin(true, seed); show(screenName);
       while (runner.s < metres && !runner.dead) { if (runner.s >= built) { track.extend(runner.s); built = runner.s + 8; } pilot!.step(); runner.step(); runner.events = []; }

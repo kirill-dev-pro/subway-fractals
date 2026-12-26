@@ -1,23 +1,30 @@
 import * as THREE from "three";
 
-type P3 = [number, number, number];
+export type P3 = [number, number, number];
 /** Surface: how light, how wet, and which kind of lamp it is (see shader). */
 export type Mat = [albedo: number, gloss: number, kind?: number];
 
 export const LAMP = 1, ACCENT = 2, WINDOW = 3, HOLE = 4, CHASE = 5, STRIP = 6;
+/** Kinds of the coloured worlds: blades that sway, bodies painted by seed, and so on. */
+export const GRASS = 10, SWAY = 11, LEAF = 12, BODY = 13, CLOUD = 14, WATER = 15, FACADE = 16, GLASS = 17;
 
 /** Collects flat-shaded faces into one buffer. */
 export class Geo {
   private pos: number[] = [];
   private nor: number[] = [];
   private mat: number[] = [];
+  private col: number[] = [];
+  /** Colour and texture layer of what is added next; only the coloured worlds use it. */
+  ink: number[] | null = null;
+  with(ink: number[]) { this.ink = ink; return this; }
 
   tri(a: P3, b: P3, c: P3, m: Mat) {
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
-    for (const p of [a, b, c]) { this.pos.push(...p); this.nor.push(nx, ny, nz); this.mat.push(m[0], m[1], m[2] ?? 0); }
+    if (m[2] === SWAY) { nx = nz = 0; ny = 1; } // blades are lit like the ground they stand on
+    for (const p of [a, b, c]) { this.pos.push(...p); this.nor.push(nx, ny, nz); this.mat.push(m[0], m[1], m[2] ?? 0); if (this.ink) this.col.push(this.ink[0], this.ink[1], this.ink[2], this.ink[3] ?? 0); }
     return this;
   }
   quad(a: P3, b: P3, c: P3, d: P3, m: Mat) { return this.tri(a, b, c, m).tri(a, c, d, m); }
@@ -33,12 +40,14 @@ export class Geo {
   }
 
   /** Skins counter-clockwise outlines from the nearest to the farthest. */
-  loft(rings: { z: number; pts: [number, number][] }[], m: Mat, caps = true) {
+  loft(rings: { z: number; pts: [number, number][] }[], m: Mat | ((y: number, side: number) => Mat), caps = true) {
+    const mat = (side: number, ...p: P3[]): Mat => typeof m !== "function" ? m : m(p.reduce((a, q) => a + q[1], 0) / p.length, side); // side -1: a cap
     for (let r = 0; r + 1 < rings.length; r++) {
       const a = rings[r], b = rings[r + 1], n = a.pts.length;
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
-        this.quad([...a.pts[j], a.z], [...a.pts[i], a.z], [...b.pts[i], b.z], [...b.pts[j], b.z], m);
+        const c: [P3, P3, P3, P3] = [[...a.pts[j], a.z], [...a.pts[i], a.z], [...b.pts[i], b.z], [...b.pts[j], b.z]];
+        this.quad(...c, mat(i, ...c));
       }
     }
     if (caps) {
@@ -46,8 +55,8 @@ export class Geo {
         const c: P3 = [avg(ring.pts, 0), avg(ring.pts, 1), ring.z];
         ring.pts.forEach((p, i) => {
           const q = ring.pts[(i + 1) % ring.pts.length];
-          if (flip) this.tri(c, [...q, ring.z], [...p, ring.z], m);
-          else this.tri(c, [...p, ring.z], [...q, ring.z], m);
+          const o: [P3, P3, P3] = flip ? [c, [...q, ring.z], [...p, ring.z]] : [c, [...p, ring.z], [...q, ring.z]];
+          this.tri(...o, mat(-1, ...o));
         });
       }
     }
@@ -62,6 +71,24 @@ export class Geo {
     };
     for (let r = 0; r + 1 < rings.length; r++) for (let i = 0; i < sides; i++) {
       this.quad(at(rings[r], i), at(rings[r], i + 1), at(rings[r + 1], i + 1), at(rings[r + 1], i), m);
+    }
+    return this;
+  }
+
+  /** A ball, squeezed by `s` and dented by `dent`. */
+  ball(c: P3, r: number, m: Mat, detail = 1, s: P3 = [1, 1, 1], dent?: (x: number, y: number, z: number) => number, soft?: P3) {
+    const g = new THREE.IcosahedronGeometry(1, detail), a = g.getAttribute("position");
+    const at = (i: number): P3 => {
+      const x = a.getX(i), y = a.getY(i), z = a.getZ(i), k = r * (dent ? dent(x, y, z) : 1);
+      return [c[0] + x * k * s[0], c[1] + y * k * s[1], c[2] + z * k * s[2]];
+    };
+    for (let i = 0; i < a.count; i += 3) {
+      const p = [at(i), at(i + 1), at(i + 2)] as const;
+      this.tri(...p, m);
+      if (soft) p.forEach((v, k) => { // round, and part of a bigger round thing about `soft`
+        const o = [0, 1, 2].map((j) => (v[j] - c[j]) / r), w = [0, 1, 2].map((j) => v[j] - soft[j]), l = Math.hypot(...w) || 1, n = o.map((x, j) => x * 0.55 + (w[j] / l) * 0.6), d = Math.hypot(...n) || 1;
+        this.nor.splice(this.nor.length - 9 + k * 3, 3, n[0] / d, n[1] / d, n[2] / d);
+      });
     }
     return this;
   }
@@ -90,13 +117,14 @@ export class Geo {
     g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute("aM", new THREE.Float32BufferAttribute(this.mat, 3));
+    if (this.col.length) g.setAttribute("aC", new THREE.Float32BufferAttribute(this.col, 4));
     return g;
   }
 }
 const avg = (p: [number, number][], i: 0 | 1) => p.reduce((a, q) => a + q[i], 0) / p.length;
 
 /** Rounded rectangle, counter-clockwise. */
-function round(x0: number, x1: number, y0: number, y1: number, r: number, n = 4): [number, number][] {
+export function round(x0: number, x1: number, y0: number, y1: number, r: number, n = 4): [number, number][] {
   const out: [number, number][] = [];
   const corners: [number, number, number][] = [[x1 - r, y0 + r, -Math.PI / 2], [x1 - r, y1 - r, 0], [x0 + r, y1 - r, Math.PI / 2], [x0 + r, y0 + r, Math.PI]];
   for (const [cx, cy, a] of corners) for (let i = 0; i <= n; i++) {
@@ -133,7 +161,7 @@ export function car() {
   }
   return g.build();
 }
-function pane(g: Geo, x: number, y0: number, y1: number, z0: number, z1: number, m: Mat) {
+export function pane(g: Geo, x: number, y0: number, y1: number, z0: number, z1: number, m: Mat) {
   if (x > 0) g.quad([x, y0, z1], [x, y0, z0], [x, y1, z0], [x, y1, z1], m);
   else g.quad([x, y0, z0], [x, y0, z1], [x, y1, z1], [x, y1, z0], m);
 }

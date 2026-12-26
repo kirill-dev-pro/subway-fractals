@@ -1,72 +1,37 @@
 import * as THREE from "three";
-import { type Face, H, laneAt, laneU, MOD, mulberry, RIGHT, rollTo, TRAIN_H, UP } from "../sim/frame";
+import { type Face, H, laneAt, laneU, MOD, RIGHT, rollTo, TRAIN_H, UP } from "../sim/frame";
 import { crossAt, near, type Obstacle } from "../sim/obstacle";
 import { CHARGE, type Runner } from "../sim/runner";
 import { type Track, TURN_LEN, VIEW } from "../sim/track";
-import * as G from "./geo";
-import { Hero, type Pose } from "./hero";
+import type { Pose } from "./hero";
+import { Shadow, SKY } from "./lit";
+import { ease, flareAt, type Grade, hash, type World } from "./pool";
 import { Post } from "./post";
-import { ash, backdrop, beam, bend, bendRigid, flare, LIGHTS, PALETTES, solid, U } from "./shader";
+import { bend, bendRigid, LIGHTS, U } from "./shader";
+import { Tunnel } from "./worlds/tunnel";
 
-/** Many copies of one mesh, listed anew every frame. */
-class Pool {
-  readonly mesh: THREE.InstancedMesh;
-  private fx: THREE.InstancedBufferAttribute;
-  private n = 0;
-  constructor(scene: THREE.Scene, geo: THREE.BufferGeometry, mat: THREE.Material, private cap: number) {
-    this.mesh = new THREE.InstancedMesh(geo, mat, cap);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.fx = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage);
-    geo.setAttribute("aFx", this.fx);
-    this.mesh.frustumCulled = false;
-    scene.add(this.mesh);
-  }
-  add(m: THREE.Matrix4, seed = 0, lamps = 1, bright = 1) {
-    if (this.n >= this.cap) return;
-    m.toArray(this.mesh.instanceMatrix.array as Float32Array, this.n * 16);
-    this.fx.setXYZ(this.n++, seed, lamps, bright);
-  }
-  flush() {
-    this.mesh.count = this.n;
-    this.mesh.instanceMatrix.clearUpdateRanges();
-    this.mesh.instanceMatrix.addUpdateRange(0, this.n * 16);
-    this.fx.clearUpdateRanges();
-    this.fx.addUpdateRange(0, this.n * 3);
-    this.mesh.instanceMatrix.needsUpdate = this.fx.needsUpdate = true;
-    this.n = 0;
-  }
-}
-
-/** An endless train of a given size somewhere around the shaft. */
-interface Chain { at: THREE.Vector3; dir: THREE.Vector3; up: THREE.Vector3; scale: number; speed: number; reach: number; deep: boolean; seed: number; along: boolean }
-
-const PERIOD = 520; // the far scenery repeats after this many metres
 const FACE_Q = [0, 1, 2, 3].map((f) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (f * Math.PI) / 2));
-const hash = (n: number) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
-const mod = (a: number, b: number) => ((a % b) + b) % b;
-const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
+const Z = new THREE.Vector3(0, 0, 1);
 
 export interface View { track: Track; runner: Runner; s: number; phase: number; menu: number; deadFor: number }
 
 export class Stage {
   readonly gl: THREE.WebGLRenderer;
   readonly post: Post;
-  readonly hero = new Hero();
   shake = 0;
   pulse = 0;
   flash = 0;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(70, 1, 0.1, 1200);
-  private pools: Record<string, Pool>;
-  private chains: Chain[] = [];
-  private rocks: { p: THREE.Vector3; r: number; seed: number }[] = [];
-  private ashMat = ash();
+  private worlds: Partial<Record<Grade, World>> = {};
+  private world: World;
+  private shadow: Shadow | null = null;
   private roll = 0; // where the camera's up points, radians
   private rollTo = 0;
   private rollV = 0;
+  private skyRoll = 0; // the sky follows gravity too, only later
   private camPos = new THREE.Vector2(0, -3);
   private waveAge = 9;
-  private palette = 0;
   private quality = 1;
   private slow = 0;
   private fall = new THREE.Vector3();
@@ -76,84 +41,10 @@ export class Stage {
     this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
     this.gl.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.post = new Post(this.gl);
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), backdrop());
-    (sky.material as THREE.Material).side = THREE.BackSide;
-    sky.renderOrder = -1;
-    sky.frustumCulled = false;
-    this.scene.add(sky, this.hero.root);
-    const rigid = solid(false), curved = solid(true);
-    const pool = (g: THREE.BufferGeometry, cap: number, m: THREE.Material = curved) => new Pool(this.scene, g, m, cap);
-    const cone = new THREE.CylinderGeometry(0.75, 4.2, 26, 20, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 13);
-    this.pools = {
-      car: pool(G.car(), 3200, rigid), nose: pool(G.nose(), 400, rigid), tail: pool(G.tail(), 200, rigid),
-      strip: pool(G.strip(), 760), rim: pool(G.rim(false), 460), rimLamp: pool(G.rim(true), 200),
-      joint0: pool(G.joint(0), 300), joint1: pool(G.joint(1), 200), joint2: pool(G.joint(2), 200),
-      stripEnd: pool(G.stripEnd(), 160), rimEndR: pool(G.rimEnd(1), 120), rimEndL: pool(G.rimEnd(-1), 120), stripBrink: pool(G.stripBrink(), 160), rimBrink: pool(G.rimBrink(), 160),
-      low: pool(G.lowBarrier(), 120), high: pool(G.highBarrier(), 120), ramp: pool(G.rampMesh(), 30),
-      portal: pool(G.portal(), 80), shard: pool(G.shard(), 260), rock: pool(G.rock(), 160, rigid),
-      beam: pool(cone, 160, beam()), flare: pool(new THREE.PlaneGeometry(1, 1), 900, flare()),
-    };
-    this.pools.beam.mesh.renderOrder = 2;
-    this.pools.flare.mesh.renderOrder = 3;
-    this.addAsh();
-    this.addScenery();
+    this.world = this.worlds.tunnel = new Tunnel();
+    this.scene.add(this.world.group);
     this.setPalette(0, 1);
     this.resize();
-  }
-
-  private addAsh() {
-    const n = 420, pos = new Float32Array(n * 6), seed = new Float32Array(n * 8), r = mulberry(5);
-    for (let i = 0; i < n; i++) {
-      const p = [(r() - 0.5) * 34, (r() - 0.5) * 34, r() * 110], q = [r(), r(), r()];
-      for (let e = 0; e < 2; e++) { pos.set(p, i * 6 + e * 3); seed.set([...q, e], i * 8 + e * 4); }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    g.setAttribute("aSeed", new THREE.BufferAttribute(seed, 4));
-    const lines = new THREE.LineSegments(g, this.ashMat);
-    lines.frustumCulled = false;
-    lines.renderOrder = 4;
-    this.scene.add(lines);
-  }
-
-  /** The same thing at every size: a train runs on a train that runs on a train. */
-  private addScenery() {
-    const r = mulberry(11);
-    const chain = (at: THREE.Vector3, dir: THREE.Vector3, up: THREE.Vector3, scale: number, reach: number, along: boolean, depth: number) => {
-      const speed = (r() < 0.5 ? -1 : 1) * (4 + scale * 0.5 + r() * 10);
-      this.chains.push({ at, dir, up, scale, speed, reach, deep: depth === 0, seed: Math.floor(r() * 1000), along });
-      if (depth === 0 || scale < 1.6) return;
-      const side = new THREE.Vector3().crossVectors(up, dir);
-      const small = scale / 4.6;
-      const tracks: [number, THREE.Vector3, number][] = [[3.4, up, -0.75], [3.4, up, 0.75]];
-      for (const [d, n, shift] of tracks) {
-        const p = at.clone().addScaledVector(n, d * scale).addScaledVector(side, shift * scale);
-        chain(p, dir, n, small, Math.min(reach, 90 + small * 60), along, depth - 1);
-      }
-      for (const s of [-1, 1]) {
-        const n = side.clone().multiplyScalar(s);
-        chain(at.clone().addScaledVector(n, 1.5 * scale).addScaledVector(up, 1.1 * scale), dir, n, small, Math.min(reach, 90 + small * 60), along, depth - 1);
-      }
-    };
-    const pillar = (z: number, scale: number, gap: number, tilt: number, reach: number, depth: number) => {
-      const horizontal = r() < 0.35, sign = r() < 0.5 ? -1 : 1, d = 13 + gap + 4.3 * scale;
-      const c = Math.cos(tilt), s = Math.sin(tilt);
-      const at = horizontal ? new THREE.Vector3(0, sign * d, z) : new THREE.Vector3(sign * d, 0, z);
-      const up = horizontal ? new THREE.Vector3(0, -sign, 0) : new THREE.Vector3(-sign, 0, 0);
-      const dir = horizontal ? new THREE.Vector3(c, 0, s) : new THREE.Vector3(0, c, s);
-      chain(at, dir, up, scale, reach, false, depth);
-    };
-    for (let i = 0; i < 17; i++) pillar((i / 17) * PERIOD + r() * 16, 2.6 + r() * 3.6, r() * r() * 14, (r() - 0.5) * 0.7, 170, 1);
-    for (let i = 0; i < 6; i++) pillar((i / 6) * PERIOD + 30 + r() * 30, 10 + r() * 8, 8 + r() * 30, (r() - 0.5) * 1.2, 330, 2);
-    for (let i = 0; i < 5; i++) {
-      const a = Math.PI / 4 + (i * Math.PI) / 2 + (r() - 0.5) * 0.5, d = 30 + r() * 26, scale = 1.6 + r() * 3.4;
-      const up = new THREE.Vector3(-Math.cos(a), -Math.sin(a), 0);
-      chain(up.clone().multiplyScalar(-d), new THREE.Vector3(0, 0, 1), up, scale, 330, true, 1);
-    }
-    for (let i = 0; i < 130; i++) {
-      const a = r() * Math.PI * 2, d = 13.5 + r() * r() * 34;
-      this.rocks.push({ p: new THREE.Vector3(Math.cos(a) * d * 1.1, Math.sin(a) * d * 1.1, r() * 260), r: 0.25 + r() * r() * 1.9, seed: r() });
-    }
   }
 
   resize() {
@@ -170,12 +61,23 @@ export class Stage {
     if (this.slow > 0.6 && this.quality > 0.5) { this.quality -= 0.15; this.slow = 0; this.resize(); }
   }
 
-  setPalette(i: number, k: number) {
-    this.palette = i % PALETTES.length;
-    const p = PALETTES[this.palette];
-    const to = (u: { value: THREE.Color }, c: number[]) => u.value.lerp(new THREE.Color(c[0], c[1], c[2]), k);
-    to(U.uDark, p.dark); to(U.uMid, p.mid); to(U.uGlow, p.glow); to(U.uAccent, p.accent);
+  /** A world is built when it is first asked for; until then the old one stays. */
+  async wear(grade: Grade) {
+    this.worlds[grade] ??= grade === "wind" ? new (await import("./worlds/wind")).Wind()
+      : grade === "city" ? await (await import("./worlds/city")).City.load(this.gl) : new Tunnel();
+    return () => this.change(grade);
   }
+  private change(grade: Grade) {
+    this.scene.remove(this.world.group);
+    this.world = this.worlds[grade]!;
+    this.scene.add(this.world.group);
+    if (this.world.sun) this.shadow ??= new Shadow();
+    this.post.wear(grade);
+    this.quality = 1; this.slow = 0;
+    this.resize();
+  }
+
+  setPalette(i: number, k: number) { this.world.palette(i, k); }
 
   /** Called when gravity turns; by = quarters. */
   shift(by: -1 | 1 | 2, runner: Runner) {
@@ -188,7 +90,7 @@ export class Stage {
   wave(runner: Runner) { this.waveAge = 0; U.uWave.value.set(runner.x, runner.y, 0, 0); this.pulse = 1.6; }
 
   reset(runner: Runner) {
-    this.roll = this.rollTo = (runner.face * Math.PI) / 2;
+    this.roll = this.rollTo = this.skyRoll = (runner.face * Math.PI) / 2;
     this.rollV = this.shake = this.pulse = 0;
     this.camPos.set(runner.x, runner.y);
     this.fall.set(0, 0, 0);
@@ -220,16 +122,25 @@ export class Stage {
     this.waveAge += dt;
     U.uWave.value.w = this.waveAge * 85;
     U.uWavePower.value = Math.max(0, 1 - this.waveAge / 1.5);
-    (this.ashMat.uniforms.uStreak as { value: number }).value = 0.25 + (runner.dead ? 0 : 1.5);
+    U.uStreak.value = 0.25 + (runner.dead ? 0 : 1.5);
+
+    U.uHalo.value = this.world.halo;
+    this.skyRoll += (this.roll - this.skyRoll) * ease(1.3, dt);
+    SKY.uSky.value.setFromMatrix4(new THREE.Matrix4().makeRotationZ(-this.skyRoll));
+    if (this.world.sun) SKY.uSun.value.copy(this.world.sun).normalize().applyAxisAngle(Z, this.skyRoll);
 
     this.decks(v.track, s);
     this.obstacles(v, time);
     this.shards(v.track, s, time);
-    this.scenery(s, time);
+    this.world.scenery(s, time, dt, this.skyRoll);
     this.lights(v, time);
-    for (const p of Object.values(this.pools)) p.flush();
+    const pools = Object.values(this.pools);
+    for (const p of pools) p.flush();
+    if (this.world.sun) this.shadow!.render(this.gl, this.scene, pools, this.hero, this.world.group.children.filter((o) => o.userData.air));
 
+    if (this.world.sun) this.sun.copy(this.camera.position).addScaledVector(SKY.uSun.value, 500);
     const sun = this.sun.clone().project(this.camera);
+    if (sun.z > 1) sun.set(-9, -9, 0); // behind the camera
     this.pulse *= Math.exp(-dt * 3.2);
     this.flash *= Math.exp(-dt * 2.4);
     this.shake *= Math.exp(-dt * 5);
@@ -240,8 +151,12 @@ export class Stage {
     f.red.value += ((runner.dead ? 0.9 : runner.hunted > 0 ? 0.45 + 0.2 * Math.sin(time * 9) : 0) - f.red.value) * ease(6, dt);
     f.dim.value += ((runner.dead ? 0.6 : 0) - f.dim.value) * ease(3, dt);
     this.post.glow.value.copy(U.uGlow.value);
+    this.post.expo.value = this.world.expo ?? 1;
+    this.post.rush.value += ((runner.dead ? 0 : 1 - calm * 0.7) - this.post.rush.value) * ease(5, dt);
     this.post.render(this.scene, this.camera, new THREE.Vector2(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5));
   }
+  private get pools() { return this.world.pools; }
+  private get hero() { return this.world.hero; }
   private sun = new THREE.Vector3();
 
   private placeCamera(v: View, dt: number, time: number) {
@@ -345,11 +260,6 @@ export class Stage {
     }
   }
 
-  private flareAt(m: THREE.Matrix4, x: number, y: number, z: number, size: number, accent: number, power: number) {
-    const p = new THREE.Vector3(x, y, z).applyMatrix4(m);
-    this.pools.flare.add(new THREE.Matrix4().makeScale(size, size, size).setPosition(p), accent, power);
-  }
-
   /** Cars from the nose back; m puts the nose at the origin looking along +z. Returns the first car as drawn. */
   private consist(m: THREE.Matrix4, cars: number, seed: number, lit: "head" | "tail" | "off"): THREE.Matrix4 {
     const step = new THREE.Matrix4().makeTranslation(0, 0, -15), at = m.clone();
@@ -363,13 +273,13 @@ export class Stage {
     m = first;
     if (lit === "tail") {
       this.pools.tail.add(m, hash(seed));
-      for (const x of [-0.95, 0.95]) this.flareAt(m, x, 0.95, 0.15, 1.4, 1, 0.8);
+      for (const x of [-0.95, 0.95]) flareAt(this.pools.flare, m, x, 0.95, 0.15, 1.4, 1, 0.8);
       return m;
     }
     this.pools.nose.add(m, hash(seed), lit === "head" ? 1 : 0.06);
     if (lit === "off") return m;
-    for (const x of [-0.92, 0.92]) this.flareAt(m, x, 0.97, 0.2, 3.6, 0, 1.1);
-    for (const x of [-0.76, 0.76]) this.flareAt(m, x, 2.94, 0.15, 0.9, 1, 0.9);
+    for (const x of [-0.92, 0.92]) flareAt(this.pools.flare, m, x, 0.97, 0.2, 3.6, 0, 1.1);
+    for (const x of [-0.76, 0.76]) flareAt(this.pools.flare, m, x, 2.94, 0.15, 0.9, 1, 0.9);
     const b = m.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.95, 0.1));
     this.pools.beam.add(b, 0, 1);
     return m;
@@ -397,7 +307,7 @@ export class Stage {
           if (o.rate > 0) head(drawn);
           break;
         }
-        case "low": this.pools.low.add(m, hash(seed)); this.flareAt(bendRigid(m), 0, 1, 0.1, 2.2, 1, 0.35); break;
+        case "low": this.pools.low.add(m, hash(seed)); flareAt(this.pools.flare, bendRigid(m), 0, 1, 0.1, 2.2, 1, 0.35); break;
         case "high": this.pools.high.add(m, hash(seed)); break;
         case "ramp": this.pools.ramp.add(m, hash(seed), 0.8 + 0.5 * Math.sin(time * 6)); break;
       }
@@ -439,38 +349,6 @@ export class Stage {
       q.setFromAxisAngle(axis, time * 3 + c.s * 0.35);
       m.compose(this.p.set(c.x, c.y, s - c.s), q, this.one);
       this.pools.shard.add(m, 0, 0.8);
-    }
-  }
-
-  private scenery(s: number, time: number) {
-    const m = new THREE.Matrix4(), x = new THREE.Vector3(), p = new THREE.Vector3(), fwd = new THREE.Vector3();
-    for (const c of this.chains) {
-      const pitch = 15 * c.scale, travel = time * c.speed + (c.along ? s : 0);
-      const z0 = c.along ? -c.reach + 60 : mod(c.at.z + s, PERIOD) - PERIOD + 90;
-      fwd.copy(c.dir).multiplyScalar(c.speed < 0 ? -1 : 1);
-      x.crossVectors(c.up, fwd);
-      const back = c.speed < 0 ? -1 : 1;
-      for (let i = Math.ceil((-c.reach - travel) / pitch); i * pitch + travel < c.reach; i++) {
-        const place = mod(i * back, 9);
-        if (c.deep && place > 5) continue; // small trains have ends, big ones do not
-        p.copy(c.at).setZ(c.along ? c.at.z : c.at.z * 0).addScaledVector(c.dir, i * pitch + travel);
-        p.z += z0;
-        if (p.z > 60 + pitch || p.z < -460) continue;
-        m.makeBasis(x, c.up, fwd).scale(this.p.setScalar(c.scale)).setPosition(p);
-        bendRigid(m, -7, m, true);
-        this.pools.car.add(m, hash(c.seed + i), c.scale > 6 ? 0.7 : 1.3, 0.35);
-        if (c.deep && place === 5) {
-          this.pools.nose.add(m, 0, 1);
-          if (c.scale < 1.6) for (const e of [-0.92, 0.92]) this.flareAt(m, e, 0.97, 0.2, 3.4 * c.scale + 0.5, 0, 0.9);
-        }
-      }
-    }
-    const e = new THREE.Euler(), q = new THREE.Quaternion();
-    for (const r of this.rocks) {
-      const z = mod(r.p.z + s, 260) - 230;
-      q.setFromEuler(e.set(time * 0.2 * (r.seed - 0.5) + r.seed * 9, time * 0.15 + r.seed * 20, 0));
-      m.compose(bend(p.set(r.p.x, r.p.y + Math.sin(time * 0.4 + r.seed * 30) * 0.7, z), true), q, this.p.setScalar(r.r));
-      this.pools.rock.add(m, r.seed);
     }
   }
 

@@ -1,8 +1,22 @@
 import * as THREE from "three";
 import { ACCENT, Geo, LAMP, type Mat, STRIP } from "./geo";
-import { solid } from "./shader";
 
-const COAT: Mat = [0.07, 0.55], CLOTH: Mat = [0.045, 0.3], SKIN: Mat = [0.42, 0.3], HAIR: Mat = [0.03, 0.8], SHIRT: Mat = [0.3, 0.3];
+/** A surface and, in the coloured worlds, its colour. */
+export type Stuff = [mat: Mat, ink?: number[]];
+export interface Outfit {
+  coat: Stuff; cloth: Stuff; skin: Stuff; hair: Stuff; shirt: Stuff; shoe: Stuff; pack: Stuff; lamp: Stuff;
+  sleeve?: Stuff; shin?: Stuff;
+  /** How far the coat hangs, 1 is to the knees. */
+  hem?: number;
+  sides?: number;
+  hat?(g: Geo): void;
+  body?(g: Geo): void;
+  hips?(g: Geo): void;
+  back?(g: Geo): void;
+}
+const DARK: Outfit = {
+  coat: [[0.07, 0.55]], cloth: [[0.045, 0.3]], skin: [[0.42, 0.3]], hair: [[0.03, 0.8]], shirt: [[0.3, 0.3]], shoe: [[0.4, 0.4]], pack: [[0.1, 1]], lamp: [[1, 1, ACCENT]],
+};
 
 export type Pose = "run" | "air" | "slide" | "turn" | "fall";
 
@@ -21,52 +35,56 @@ export class Hero {
   private phase = 0;
   private blend: Record<Pose, number> = { run: 1, air: 0, slide: 0, turn: 0, fall: 0 };
 
-  constructor() {
-    const mat = solid(false, this.fx);
+  constructor(material: (fx: THREE.Vector3) => THREE.Material, wear: Outfit = DARK) {
+    const mat = material(this.fx), k = wear.sides ?? 1, hem = wear.hem ?? 1;
+    const dye = (s: Stuff) => { const g = new Geo(); if (s[1]) g.ink = s[1]; return g; };
+    const extra = (to: THREE.Object3D, add?: (g: Geo) => void) => { if (!add) return; const g = new Geo(); add(g); to.add(mesh(g)); };
+    const { coat, cloth, skin, hair, shirt } = wear, sleeve = wear.sleeve ?? coat, shin = wear.shin ?? cloth;
     const mesh = (g: Geo) => new THREE.Mesh(g.build(), mat);
     const body = new THREE.Group();
     this.root.add(body);
     body.add(this.hips);
     this.hips.add(this.chest);
-    this.chest.add(mesh(new Geo().tube([
+    this.chest.add(mesh(dye(coat).tube([
       { y: 0.52, rx: 0.07, rz: 0.07 }, { y: 0.49, rx: 0.17, rz: 0.1 }, { y: 0.42, rx: 0.24, rz: 0.13 }, { y: 0.25, rx: 0.22, rz: 0.14 },
       { y: 0.05, rx: 0.17, rz: 0.12 }, { y: -0.08, rx: 0.19, rz: 0.13 },
-    ], COAT, 14).smooth()));
+    ], coat[0], 14 * k).smooth()));
     // collar and hood
-    this.chest.add(mesh(new Geo().tube([{ y: 0.58, rx: 0.1, rz: 0.1, z: 0.02 }, { y: 0.46, rx: 0.15, rz: 0.13, z: 0.03 }], SHIRT, 10).smooth()));
+    this.chest.add(mesh(dye(shirt).tube([{ y: 0.58, rx: 0.1, rz: 0.1, z: 0.02 }, { y: 0.46, rx: 0.15, rz: 0.13, z: 0.03 }], shirt[0], 10 * k).smooth()));
     this.device = new THREE.Group();
     this.device.position.set(0, 0.28, 0.18);
-    this.device.add(mesh(new Geo().box(-0.1, 0.1, -0.15, 0.14, -0.05, 0.05, [0.1, 1]).box(-0.03, 0.03, -0.11, 0.1, 0.05, 0.075, [1, 1, ACCENT]).box(-0.08, 0.08, 0.14, 0.17, -0.03, 0.03, [1, 1, STRIP])));
+    this.device.add(mesh(dye(wear.pack).box(-0.1, 0.1, -0.15, 0.14, -0.05, 0.05, wear.pack[0]).box(-0.03, 0.03, -0.11, 0.1, 0.05, 0.075, wear.lamp[0]).box(-0.08, 0.08, 0.14, 0.17, -0.03, 0.03, [1, 1, STRIP])));
     this.chest.add(this.device);
     this.head.position.y = 0.55;
-    this.head.add(mesh(new Geo().tube([{ y: 0.1, rx: 0.05, rz: 0.05 }, { y: -0.04, rx: 0.055, rz: 0.055 }], SKIN, 8).smooth()));
-    this.head.add(mesh(new Geo().tube([
+    this.head.add(mesh(dye(skin).tube([{ y: 0.1, rx: 0.05, rz: 0.05 }, { y: -0.04, rx: 0.055, rz: 0.055 }], skin[0], 8 * k).smooth()));
+    this.head.add(mesh(dye(skin).tube([
       { y: 0.29, rx: 0.02, rz: 0.02 }, { y: 0.27, rx: 0.07, rz: 0.08 }, { y: 0.2, rx: 0.1, rz: 0.115 }, { y: 0.12, rx: 0.095, rz: 0.11 }, { y: 0.04, rx: 0.06, rz: 0.08, z: -0.02 },
-    ], SKIN, 12).smooth()));
-    this.head.add(mesh(new Geo().tube([
+    ], skin[0], 12 * k).smooth()));
+    this.head.add(mesh(dye(hair).tube([
       { y: 0.32, rx: 0.02, rz: 0.02, z: 0.01 }, { y: 0.29, rx: 0.09, rz: 0.1, z: 0.01 }, { y: 0.2, rx: 0.118, rz: 0.125, z: 0.022 }, { y: 0.08, rx: 0.108, rz: 0.1, z: 0.045 }, { y: 0.0, rx: 0.06, rz: 0.05, z: 0.06 },
-    ], HAIR, 12).smooth()));
+    ], hair[0], 12 * k).smooth()));
     this.chest.add(this.head);
     for (const x of [-1, 1]) {
       const t = new THREE.Group();
       t.position.set(x * 0.09, -0.02, 0.05);
-      t.add(mesh(new Geo().tube([{ y: 0, rx: 0.12, rz: 0.1, z: -0.02 }, { y: -0.3, rx: 0.14, rz: 0.05, z: 0.03 }, { y: -0.62, rx: 0.15, rz: 0.02, z: 0.05 }], COAT, 10).smooth()));
+      t.add(mesh(dye(coat).tube([{ y: 0, rx: 0.12, rz: 0.1, z: -0.02 }, { y: -0.3 * hem, rx: 0.14, rz: 0.05, z: 0.03 }, { y: -0.62 * hem, rx: 0.15, rz: 0.02, z: 0.05 }], coat[0], 10 * k).smooth()));
       this.hips.add(t);
       this.tails.push(t);
     }
-    const limb = (x: number, y: number, parent: THREE.Object3D, r: number, a: number, b: number, m1: Mat, m2: Mat, end: Geo) => {
+    const limb = (x: number, y: number, parent: THREE.Object3D, r: number, a: number, b: number, m1: Stuff, m2: Stuff, end: Geo) => {
       const upper = new THREE.Group(), lower = new THREE.Group();
       upper.position.set(x, y, 0);
       lower.position.y = -a;
-      upper.add(mesh(new Geo().tube([{ y: 0.04, rx: r * 0.7, rz: r * 0.7 }, { y: 0, rx: r, rz: r }, { y: -a, rx: r * 0.72, rz: r * 0.74 }], m1, 9).smooth()), lower);
-      lower.add(mesh(new Geo().tube([{ y: 0.03, rx: r * 0.72, rz: r * 0.74 }, { y: -b * 0.3, rx: r * 0.7, rz: r * 0.8 }, { y: -b, rx: r * 0.42, rz: r * 0.45 }], m2, 9).smooth()), mesh(end));
+      upper.add(mesh(dye(m1).tube([{ y: 0.04, rx: r * 0.7, rz: r * 0.7 }, { y: 0, rx: r, rz: r }, { y: -a, rx: r * 0.72, rz: r * 0.74 }], m1[0], 9 * k).smooth()), lower);
+      lower.add(mesh(dye(m2).tube([{ y: 0.03, rx: r * 0.72, rz: r * 0.74 }, { y: -b * 0.3, rx: r * 0.7, rz: r * 0.8 }, { y: -b, rx: r * 0.42, rz: r * 0.45 }], m2[0], 9 * k).smooth()), mesh(end));
       parent.add(upper);
       return { upper, lower };
     };
-    const hand = () => new Geo().box(-0.03, 0.03, -0.36, -0.25, -0.04, 0.04, SKIN);
-    const shoe = () => new Geo().box(-0.05, 0.05, -0.47, -0.39, -0.17, 0.07, [0.4, 0.4]).box(-0.045, 0.045, -0.45, -0.41, 0.07, 0.085, [1, 1, LAMP]);
-    this.arms = [-1, 1].map((x) => limb(x * 0.25, 0.42, this.chest, 0.068, 0.28, 0.27, COAT, COAT, hand()));
-    this.legs = [-1, 1].map((x) => limb(x * 0.095, 0, this.hips, 0.09, 0.44, 0.41, CLOTH, CLOTH, shoe()));
+    const hand = () => dye(skin).box(-0.03, 0.03, -0.36, -0.25, -0.04, 0.04, skin[0]);
+    const shoe = () => dye(wear.shoe).box(-0.05, 0.05, -0.47, -0.39, -0.17, 0.07, wear.shoe[0]).box(-0.045, 0.045, -0.45, -0.41, 0.07, 0.085, [1, 1, LAMP]);
+    this.arms = [-1, 1].map((x) => limb(x * 0.25, 0.42, this.chest, 0.068, 0.28, 0.27, sleeve, sleeve, hand()));
+    this.legs = [-1, 1].map((x) => limb(x * 0.095, 0, this.hips, 0.09, 0.44, 0.41, cloth, shin, shoe()));
+    extra(this.head, wear.hat); extra(this.chest, wear.body); extra(this.hips, wear.hips); extra(this.device, wear.back);
     this.root.traverse((o) => { o.frustumCulled = false; });
   }
 

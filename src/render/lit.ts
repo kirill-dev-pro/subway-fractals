@@ -1,0 +1,136 @@
+import * as THREE from "three";
+import type { Hero } from "./hero";
+import type { Pool } from "./pool";
+import { BEND, bend, LIGHTS, U } from "./shader";
+
+/** What the worlds under an open sky share on top of U: the sun, its shadow, which way the sky's up is. */
+export const SKY = {
+  uSun: { value: new THREE.Vector3(0.4, 0.6, -0.7) }, // towards it
+  uSunCol: { value: new THREE.Color(1, 1, 1) },
+  uSky: { value: new THREE.Matrix3() }, // from the shaft to the sky's own frame
+  uShadowM: { value: new THREE.Matrix4() },
+  uShadowT: { value: null as THREE.Texture | null },
+  uNight: { value: 0 },
+};
+
+export const VERT_LIT = /* glsl */ `
+attribute vec3 aM; // two numbers the world explains itself, kind
+attribute vec4 aC; // colour, texture layer
+#ifdef USE_INSTANCING
+attribute vec3 aFx; // seed, lamps on, brightness
+#else
+uniform vec3 uFx;
+#endif
+uniform float uTime, uS;
+varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC;
+${BEND}
+void main() {
+  mat4 m = modelMatrix;
+  vec3 fx;
+#ifdef USE_INSTANCING
+  m = m * instanceMatrix; fx = aFx;
+#else
+  fx = uFx;
+#endif
+  vec4 w = m * vec4(position, 1.0);
+  if (floor(aM.z + 0.5) == 11.0) { // the wind goes over the grass in waves
+    float q = (w.z - uS) * 0.3 + (w.x + w.y) * 0.4 + uTime * 2.6;
+    w.xyz += normalize(m[0].xyz) * (sin(q) + 0.5 * sin(q * 2.3 + 1.0) + 0.3) * abs(position.y) * aM.y * 0.3;
+  }
+  vP = w.xyz;
+  vN = normalize(mat3(m) * normal);
+#ifdef CURVED
+  vP = bend(vP, vN);
+#endif
+  vL = position * length(m[1].xyz);
+  vLN = normal; vM = aM; vFx = fx; vC = aC;
+  gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0);
+}`;
+
+/** The start of every sunlit fragment shader. */
+export const LIT = /* glsl */ `
+precision highp float;
+uniform float uTime, uS, uFog, uWavePower, uNight;
+uniform vec3 uFeet, uUp, uAccent, uGlow; uniform vec4 uWave;
+uniform vec4 uLPos[${LIGHTS}], uLDir[${LIGHTS}]; uniform vec3 uLCol[${LIGHTS}];
+uniform vec3 uSun, uSunCol; uniform mat3 uSky; uniform mat4 uShadowM; uniform highp sampler2D uShadowT;
+varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void dissolve() { // whatever gets between the camera and the runner
+  if (vP.z > 0.7 && dot(vP - uFeet, uUp) > 0.9) {
+    vec3 chest = uFeet + uUp, line = cameraPosition - chest;
+    float off = length(vP - chest - line * clamp(dot(vP - chest, line) / dot(line, line), 0.0, 1.0));
+    if (ign(gl_FragCoord.xy + 5.588 * floor(fract(uTime) * 60.0)) > smoothstep(1.3, 3.2, off)) discard;
+  }
+}
+float sunlight(vec3 n, float soft) { // 1 in the sun, 0 in the shade
+  vec3 c = (uShadowM * vec4(vP + n * 0.07 + uSun * 0.05, 1.0)).xyz * 0.5 + 0.5;
+  float edge = max(abs(c.x - 0.5), abs(c.y - 0.5));
+  if (edge > 0.499 || c.z > 0.999) return 1.0;
+  float a = ign(gl_FragCoord.xy) * 6.2832, sum = 0.0;
+  for (int i = 0; i < 10; i++) {
+    float r = sqrt((float(i) + 0.5) / 10.0), t = float(i) * 2.4 + a;
+    sum += step(c.z - 0.0007, texture2D(uShadowT, c.xy + vec2(cos(t), sin(t)) * r * soft).r);
+  }
+  return mix(sum / 10.0, 1.0, smoothstep(0.42, 0.499, edge));
+}
+float footprint() { // the runner's own shadow shows where gravity will put them down
+  vec3 q = vP - uFeet; float along = dot(q, uUp);
+  if (along > 0.25) return 0.0;
+  return smoothstep(1.15, 0.15, length(q - uUp * along)) * exp(along * 0.12);
+}
+float wavefront() {
+  float wv = length(vP - uWave.xyz) - uWave.w;
+  return (exp(-abs(wv) * 0.35) + 0.25 * exp(min(wv, 0.0) * 0.06) * step(wv, 0.0)) * uWavePower;
+}`;
+
+const SIZE = matchMedia("(pointer: coarse)").matches ? 1024 : 2048;
+
+/** The sun's view of the stretch around the runner, drawn as depth only. */
+export class Shadow {
+  private target: THREE.WebGLRenderTarget;
+  private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 420);
+  private rigid = this.flat(false);
+  private curved = this.flat(true);
+
+  constructor() {
+    const depthTexture = new THREE.DepthTexture(SIZE, SIZE, THREE.UnsignedIntType);
+    this.target = new THREE.WebGLRenderTarget(SIZE, SIZE, { depthTexture });
+    SKY.uShadowT.value = depthTexture;
+  }
+
+  private flat(curved: boolean) {
+    return new THREE.ShaderMaterial({
+      defines: curved ? { CURVED: 1 } : {}, uniforms: { ...U, uFx: { value: new THREE.Vector3() } }, side: THREE.DoubleSide, colorWrite: false,
+      vertexShader: VERT_LIT, fragmentShader: "void main() { gl_FragColor = vec4(1.0); }",
+    });
+  }
+
+  render(gl: THREE.WebGLRenderer, scene: THREE.Scene, pools: Pool[], hero: Hero, others: THREE.Object3D[]) {
+    const mid = bend(new THREE.Vector3(0, 0, -26)), cam = this.cam, sun = SKY.uSun.value;
+    cam.position.copy(mid).addScaledVector(sun, 190);
+    cam.up.set(0, 0, 1);
+    cam.lookAt(mid);
+    // just wide enough for the shaft from behind the camera to where haze takes over
+    const across = 15, along = 44 * Math.sqrt(Math.max(0.05, 1 - sun.z * sun.z)) + 14 * Math.abs(sun.z);
+    cam.left = -across - 3; cam.right = across + 3; cam.top = along; cam.bottom = -along;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    SKY.uShadowM.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+
+    const kept: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [], hidden: THREE.Object3D[] = [];
+    const swap = (m: THREE.Mesh, to: THREE.Material) => { kept.push([m, m.material]); m.material = to; };
+    for (const p of pools) {
+      if (p.casts) swap(p.mesh, p.curved ? this.curved : this.rigid);
+      else if (p.mesh.visible) { p.mesh.visible = false; hidden.push(p.mesh); }
+    }
+    for (const o of others) if (o.visible) { o.visible = false; hidden.push(o); }
+    hero.root.traverse((o) => { if (o instanceof THREE.Mesh) swap(o, this.rigid); });
+    gl.autoClear = true;
+    gl.setRenderTarget(this.target);
+    gl.render(scene, cam);
+    for (const [m, mat] of kept) m.material = mat;
+    for (const o of hidden) o.visible = true;
+  }
+}

@@ -27,6 +27,8 @@ export const U = {
   uUp: { value: new THREE.Vector3(0, 1, 0) },
   uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, // centre, radius
   uWavePower: { value: 0 },
+  uStreak: { value: 0.3 },
+  uHalo: { value: 1 },
   uLPos: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector4()) }, // xyz, reach
   uLDir: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector4()) }, // xyz, 1 = spot
   uLCol: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector3()) },
@@ -264,17 +266,17 @@ function concrete(): THREE.DataTexture {
   return t;
 }
 const tex = { value: null as THREE.DataTexture | null };
+export const stains = () => { tex.value ??= concrete(); return tex; };
 
 /**
  * Everything solid. The runner is always at z = 0, the shaft slides past.
  * Curved things are bent corner by corner, the rest is placed already bent.
  */
 export function solid(curved: boolean, fx = new THREE.Vector3(0, 1, 1)) {
-  tex.value ??= concrete();
   return new THREE.ShaderMaterial({
     defines: curved ? { CURVED: 1 } : {},
     vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide,
-    uniforms: { ...U, uTex: tex, uFx: { value: fx } },
+    uniforms: { ...U, uTex: stains(), uFx: { value: fx } },
   });
 }
 
@@ -299,10 +301,10 @@ export function beam() {
         vN = normalize(mat3(instanceMatrix) * normal); vV = normalize(b - cameraPosition);
         gl_Position = projectionMatrix * viewMatrix * vec4(b, 1.0);
       }`,
-    fragmentShader: /* glsl */ `varying float vA, vE; varying vec3 vN, vV;
+    fragmentShader: /* glsl */ `varying float vA, vE; varying vec3 vN, vV; uniform float uHalo;
       void main() {
         float rim = pow(abs(dot(normalize(vN), vV)), 1.5);
-        gl_FragColor = vec4(vec3(1.0, 0.95, 0.86) * vE * 0.16 * rim * vA * vA, 1.0);
+        gl_FragColor = vec4(vec3(1.0, 0.95, 0.86) * vE * uHalo * 0.16 * rim * vA * vA, 1.0);
       }`,
   });
 }
@@ -318,11 +320,11 @@ export function flare() {
         v.xy += position.xy * length(instanceMatrix[0].xyz) * (1.0 + vD * 0.006);
         vUv = uv * 2.0 - 1.0; vFx = aFx; gl_Position = projectionMatrix * v;
       }`,
-    fragmentShader: /* glsl */ `varying vec2 vUv; varying vec3 vFx; varying float vD; uniform vec3 uAccent;
+    fragmentShader: /* glsl */ `varying vec2 vUv; varying vec3 vFx; varying float vD; uniform vec3 uAccent; uniform float uHalo;
       void main() {
         float r = length(vUv), g = pow(max(0.0, 1.0 - r), 3.0) + 0.25 * smoothstep(0.16, 0.05, r);
         vec3 c = mix(vec3(1.0, 0.95, 0.88), uAccent, vFx.x);
-        gl_FragColor = vec4(c * g * vFx.y * exp(-vD * 0.006), 1.0);
+        gl_FragColor = vec4(c * g * vFx.y * uHalo * exp(-vD * 0.006), 1.0);
       }`,
   });
 }
@@ -330,7 +332,7 @@ export function flare() {
 /** Ash in the air, drawn out by speed. */
 export function ash() {
   return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { ...U, uStreak: { value: 0.3 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { ...U },
     vertexShader: /* glsl */ `attribute vec4 aSeed; uniform float uS, uTime, uStreak; varying float vA; ${BEND}
       void main() {
         vec3 p = position;

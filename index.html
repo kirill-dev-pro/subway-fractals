@@ -9,7 +9,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23020a14'/><g fill='none' stroke='%239fe4ff'><path d='M3 3h26v26H3z' stroke-width='3' opacity='.45'/><path d='M9 9h14v14H9z' stroke-width='2.5' opacity='.75'/></g><path d='M13 13h6v6h-6z' fill='%23fff'/></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
-  <body data-screen="menu">
+  <body data-screen="menu" data-theme="tunnel">
     <canvas id="view" aria-label="Игра"></canvas>
 
     <section class="hud" aria-hidden="true">
@@ -24,7 +24,7 @@
 
     <main class="menu">
       <h1>Subway<br />Fractals</h1>
-      <p>Поезда идут по полу, стенам и&nbsp;потолку. Низ там, где&nbsp;ты&nbsp;бежишь.</p>
+      <p id="about">Поезда идут по полу, стенам и&nbsp;потолку. Низ там, где&nbsp;ты&nbsp;бежишь.</p>
       <button id="start">Бежать</button>
       <dl class="keys">
         <div><dt>← →</dt><dd>Сменить путь. С&nbsp;крайнего пути&nbsp;— на&nbsp;стену</dd></div>
@@ -41,6 +41,11 @@
     </main>
 
     <main class="paused"><h2>Пауза</h2><button id="resume">Дальше</button></main>
+
+    <fieldset id="themes">
+      <legend>Оформление</legend>
+      <p id="themes-note" role="status"></p>
+    </fieldset>
 
     <nav>
       <button id="mute" aria-pressed="false">Звук</button>
