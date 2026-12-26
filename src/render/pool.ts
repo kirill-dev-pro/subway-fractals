@@ -1,6 +1,5 @@
 import * as THREE from "three";
 import { coarse } from "./geo";
-import type { Hero } from "./hero";
 
 const ball = new THREE.Sphere();
 
@@ -21,7 +20,7 @@ export class Pool {
   constructor(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, private cap: number, readonly curved = false, readonly casts = false) {
     this.mesh = new THREE.InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.fx = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    this.fx = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute("aFx", this.fx);
     geo.computeBoundingSphere();
     this.size = geo.boundingSphere!;
@@ -34,33 +33,34 @@ export class Pool {
     this.under = under;
     return this.far;
   }
-  add(m: THREE.Matrix4, seed = 0, lamps = 1, bright = 1): void {
+  /** `far` is how far along the track a thing that keeps its shape stands: what is laid along the track knows that at every point by itself. */
+  add(m: THREE.Matrix4, seed = 0, lamps = 1, bright = 1, far = 0): void {
     if (this.cull || this.far) {
       const e = m.elements;
       ball.center.copy(this.size.center).applyMatrix4(m);
       ball.radius = this.size.radius * Math.hypot(e[0], e[1], e[2]);
       if (this.cull && !Pool.view.intersectsSphere(ball)) return;
-      if (this.far && ball.radius < this.under * ball.center.distanceTo(Pool.eye)) return this.far.add(m, seed, lamps, bright);
+      if (this.far && ball.radius < this.under * ball.center.distanceTo(Pool.eye)) return this.far.add(m, seed, lamps, bright, far);
     }
     if (this.n >= this.cap) return;
     m.toArray(this.mesh.instanceMatrix.array as Float32Array, this.n * 16);
-    this.fx.setXYZ(this.n++, seed, lamps, bright);
+    this.fx.setXYZW(this.n++, seed, lamps, bright, far);
   }
   flush() {
     this.mesh.count = this.n;
     this.mesh.instanceMatrix.clearUpdateRanges();
     this.mesh.instanceMatrix.addUpdateRange(0, this.n * 16);
     this.fx.clearUpdateRanges();
-    this.fx.addUpdateRange(0, this.n * 3);
+    this.fx.addUpdateRange(0, this.n * 4);
     this.mesh.instanceMatrix.needsUpdate = this.fx.needsUpdate = true;
     this.n = 0;
   }
 }
 
-/** Every world has to bring these: the stage puts the track together from them. */
+/** What the track is put together from, and how many of each can be seen at once. */
 export const PARTS = {
   car: 3200, nose: 400, tail: 200, strip: 760, rim: 460, rimLamp: 200, joint0: 300, joint1: 200, joint2: 200,
-  stripEnd: 160, rimEndR: 120, rimEndL: 120, stripBrink: 160, rimBrink: 160, low: 120, high: 120, ramp: 30, portal: 80, shard: 260,
+  stripEnd: 160, rimEndR: 120, rimEndL: 120, stripBrink: 160, rimBrink: 160, low: 120, high: 120, ramp: 30, portal: 80,
 };
 export type Part = keyof typeof PARTS;
 export type Kit = Record<Part, () => THREE.BufferGeometry>;
@@ -77,23 +77,8 @@ export function parts(parent: THREE.Object3D, kit: Kit, material: (curved: boole
   return out as Record<Part, Pool> & Record<string, Pool>;
 }
 
-export type Grade = "tunnel" | "wind" | "city";
-
-/** All that a theme changes: what things are made of, what is around, and the light. */
-export interface World {
-  readonly group: THREE.Group;
-  readonly pools: Record<Part | "beam" | "flare", Pool> & Record<string, Pool>;
-  readonly hero: Hero;
-  readonly grade: Grade;
-  /** How strong halos and headlight cones are. */
-  halo: number;
-  /** How strongly the film is exposed, where there is one. */
-  expo?: number;
-  /** Where the sun stands when gravity points down the screen; the tunnel has none. */
-  readonly sun: THREE.Vector3 | null;
-  palette(depth: number, k: number): void;
-  scenery(s: number, time: number, dt: number, roll: number): void;
-}
+/** Everything the stage lists anew each frame. */
+export type Pools = Record<Part | "beam" | "flare" | "glow", Pool> & Record<string, Pool>;
 
 export const PERIOD = 520; // the far scenery repeats after this many metres
 export const hash = (n: number) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };

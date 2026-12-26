@@ -5,31 +5,44 @@ import { near, type Obstacle, RAMP_LEN, rectAt } from "./obstacle";
 
 export type Input = "left" | "right" | "up" | "down";
 export type RunnerEvent =
-  | { type: "jump" | "land" | "slide" | "denied" | "stumble" | "coin" | "blast" }
+  | { type: "jump" | "land" | "slide" | "dive" | "denied" | "stumble" | "blast" | "coin" }
+  | { type: "lane"; by: -1 | 1 }
   | { type: "shift"; by: -1 | 1 | 2 }
+  | { type: "note"; tone: number }
   | { type: "die"; cause: "crash" | "void" };
 
-export interface Coin { s: number; x: number; y: number; taken: boolean }
+/** A note lies on the way; its tone says which part of the music it brings. */
+export interface Note { s: number; x: number; y: number; tone: number; taken: boolean }
+export const TONES = 6;
+/** Not a note at all: a coin, one of a row that shows the way. */
+export const COIN = TONES;
 
 /** What the runner needs to know about the track. */
 export interface Ground {
   /** A face need not have all three of its tracks. */
   hasTrack(face: Face, lane: number, s: number): boolean;
   around(s: number): readonly Obstacle[];
-  coinsAround?(s: number): readonly Coin[];
+  notesAround?(s: number): readonly Note[];
 }
 
 export const GRAVITY = 44;
 export const JUMP = 14.6;
 export const AIR = (2 * JUMP) / GRAVITY;
+/** The music's beat is as long as a jump: whoever leaves the ground on one comes down on the next. */
+export const BEAT = AIR;
+/** Moves are made on halves of a beat. */
+export const HALF_BEAT = BEAT / 2;
 export const SLIDE = 0.62;
 export const CHARGE = 80;
+const NOTE_CHARGE = 12;
 const LANE_SPEED = 23;
 const HALF = 0.4;
 const STEP = 0.75;
 
 export class Runner {
   s = 0;
+  /** Seconds run. The beat is counted from them, so it falls on the same places of a track every time. */
+  t = 0;
   face: Face = 0;
   lane = 1;
   u = 0;
@@ -41,6 +54,7 @@ export class Runner {
   hunted = 0;
   dead = false;
   charge = 0;
+  notes = 0;
   coins = 0;
   score = 0;
   mult = 1;
@@ -83,7 +97,7 @@ export class Runner {
       return this.shift(2);
     }
     if (i === "down") {
-      if (!this.grounded) { this.vh = Math.min(this.vh, -30); this.dive = true; return true; }
+      if (!this.grounded) { this.vh = Math.min(this.vh, -30); if (!this.dive) this.events.push({ type: "dive" }); this.dive = true; return true; }
       this.slide = SLIDE;
       this.events.push({ type: "slide" });
       return true;
@@ -99,6 +113,7 @@ export class Runner {
     }
     this.fromLane = this.lane;
     this.lane = next;
+    this.events.push({ type: "lane", by });
     return true;
   }
 
@@ -152,6 +167,7 @@ export class Runner {
     if (this.dead) return;
     const v = speedAt(this.s);
     this.s += v * dt;
+    this.t += dt;
     this.score += v * dt * this.mult;
     this.hunted = Math.max(0, this.hunted - dt);
     this.slide = Math.max(0, this.slide - dt);
@@ -275,18 +291,24 @@ export class Runner {
     return false;
   }
 
+  /** What a move made on the beat is worth. */
+  gain(charge: number, score: number) {
+    this.charge = Math.min(CHARGE, this.charge + charge);
+    this.score += score * this.mult;
+  }
+
   private collect() {
-    const coins = this.ground.coinsAround?.(this.s);
-    if (!coins) return;
+    const notes = this.ground.notesAround?.(this.s);
+    if (!notes) return;
     const n = UP[this.face], cx = this.x + n[0] * 0.9, cy = this.y + n[1] * 0.9;
-    for (const c of coins) {
+    for (const c of notes) {
       if (c.taken || Math.abs(c.s - this.s) > 1.1) continue;
-      if (Math.abs(c.x - cx) > 1.35 || Math.abs(c.y - cy) > 1.35) continue;
+      if (Math.abs(c.x - cx) > 1.5 || Math.abs(c.y - cy) > 1.5) continue;
       c.taken = true;
-      this.coins++;
-      this.charge = Math.min(CHARGE, this.charge + 1);
-      this.score += 10 * this.mult;
-      this.events.push({ type: "coin" });
+      if (c.tone === COIN) { this.coins++; this.gain(1, 10); this.events.push({ type: "coin" }); continue; }
+      this.notes++;
+      this.gain(NOTE_CHARGE, 50);
+      this.events.push({ type: "note", tone: c.tone });
     }
   }
 }

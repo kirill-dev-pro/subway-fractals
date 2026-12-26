@@ -1,12 +1,10 @@
 import { Sound } from "./audio";
+import { judge, type Move, Music, PARTS } from "./music/score";
+import { Stage } from "./render/scene";
 import { DT, speedAt } from "./sim/frame";
 import { near } from "./sim/obstacle";
-import { CHARGE, type Input, Runner, type RunnerEvent } from "./sim/runner";
-import { type Hint, Pilot, Track } from "./sim/track";
-import type { Grade } from "./render/pool";
-import { LITE } from "./render/quality";
-import { Stage } from "./render/scene";
-import { THEMES } from "./theme";
+import { BEAT, CHARGE, type Input, Runner, type RunnerEvent } from "./sim/runner";
+import { type Hint, type Mode, Pilot, Track } from "./sim/track";
 
 type Screen = "menu" | "run" | "over" | "paused";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -16,61 +14,154 @@ const store = {
 };
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const SECTOR = 1000;
+/** Running alone brings the board in this many seconds; moves made in time bring it sooner. */
+const BOARD_IN = 40;
+const IN_TIME = 3; // charge for a move made on the beat
+const MODES: Mode[] = ["notes", "coins", "beat"];
+/** The order the parts of the music come in when the run itself brings them: bass, cymbals, chords, arpeggio, voice, bells. */
+const ORDER = [0, 1, 3, 2, 4, 5];
+const COINS_A_PART = 12;
+/** In a run by the beat the clock itself goes slowly at first and quickens with the way: the music, the trains and the runner all with it. */
+const tempoAt = (mode: Mode, s: number) => (mode === "beat" ? 0.72 + 0.6 * (1 - Math.exp(-s / 2800)) : 1);
 
-const stage = new Stage($<HTMLCanvasElement>("view"));
-const sound = new Sound();
+/** The city is four megabytes of pictures; until they are here there is nothing to show. */
+async function load() {
+  const button = $<HTMLButtonElement>("start"), note = $("note");
+  for (;;) {
+    try {
+      button.disabled = true;
+      const stage = await Stage.load($<HTMLCanvasElement>("view"));
+      button.disabled = false; note.textContent = "";
+      document.body.classList.remove("loading");
+      return stage;
+    } catch {
+      note.textContent = "Город не загрузился. Проверь сеть и нажми ещё раз";
+      button.disabled = false;
+      await new Promise<void>((again) => { button.onclick = () => again(); });
+      note.textContent = "Загружается…";
+    }
+  }
+}
+const stage = await load();
+const music = new Music(), sound = new Sound(music);
 const touch = matchMedia("(pointer: coarse)").matches;
 
 let screen: Screen = "menu";
+let mode: Mode = MODES.find((m) => m === store.get("mode")) ?? "notes";
+/** How fast the run's clock goes against the wall's; how many parts and steps of parts the runner has earned by the beat; coins taken one after another. */
+let tempo = 1, layers = 0, row = 0, rowAt = 0;
 let track!: Track, runner!: Runner, pilot: Pilot | null = null;
-let sector = 0, time = 0, bank = 0, phase = 0, deadFor = 0, slowmo = 1, menu = 1, stride = 0, built = 0;
+let sector = 0, heralded = 0, time = 0, bank = 0, phase = 0, deadFor = 0, slowmo = 1, menu = 1, built = 0;
 let learned = store.get("learned") === "1";
-let theme: Grade = "tunnel", wanted: Grade = "tunnel", ready: (() => void) | null = null; // worn, asked for, waiting for the run to end
+/** Moves in time running, in time in all, made in all; and the last key, until its move is heard. */
+let streak = 0, hits = 0, moves = 0, riding = false;
+let timed: { on: boolean; step: number; until: number } | null = null;
 
-function show(s: Screen) { screen = s; document.body.dataset.screen = s; if (s !== "run") ready?.(); }
+function show(s: Screen) { screen = s; document.body.dataset.screen = s; }
 
 function begin(demo: boolean, seed = (Math.random() * 2 ** 31) | 0) {
-  track = new Track(seed);
+  track = new Track(seed, mode);
   runner = new Runner(track);
+  tempo = tempoAt(mode, 0); layers = row = 0;
   pilot = demo ? new Pilot(track, runner) : null;
-  sector = 0; bank = 0; phase = 0; deadFor = 0; slowmo = 1; built = 0;
+  sector = heralded = 0; bank = 0; phase = 0; deadFor = 0; slowmo = 1; built = 0;
+  streak = hits = moves = 0; timed = null; riding = false;
+  music.reset();
   stage.reset(runner);
+  parts();
+  groove();
 }
 
 function start() {
-  if (screen === "run" || wanted !== theme) return;
+  if (screen === "run") return;
   sound.wake();
   begin(false);
+  sound.reset();
   show("run");
   stage.flash = 0.7;
-  sound.sectorUp();
 }
 function pause() { if (screen === "run") { show("paused"); sound.sleep(); $("resume").focus(); } }
 function resume() { if (screen === "paused") { show("run"); sound.wake(); last = performance.now(); } }
 
+/** Back to where the kind of run is chosen. */
+function leave() {
+  if (screen === "menu") return;
+  show("menu");
+  begin(true);
+  $<HTMLInputElement>(`mode-${mode}`).focus({ preventScroll: true });
+}
+
 function finish(cause: "crash" | "void") {
-  const total = Math.round(runner.score), best = Number(store.get("best") ?? 0);
-  $("cause").textContent = THEMES[theme][cause];
+  const key = mode === "notes" ? "best" : `best.${mode}`;
+  const total = Math.round(runner.score), best = Number(store.get(key) ?? 0);
+  $("cause").textContent = cause === "void" ? "Обрыв" : "Удар";
   $("total").textContent = number.format(total);
-  $("stats").textContent = `${number.format(runner.s)} м, ${THEMES[theme].coins} ${runner.coins}. ` + (total > best ? "Это рекорд" : `Рекорд ${number.format(best)}`);
-  if (total > best) store.set("best", String(total));
+  const made = mode === "coins" ? `монет ${number.format(runner.coins)}` : `в такт ${hits} из ${moves}` + (mode === "beat" ? `, темп ${bpm()}` : `, нот ${runner.notes}`);
+  $("stats").textContent = `${number.format(runner.s)} м, ${made}. ` + (total > best ? "Это рекорд" : `Рекорд ${number.format(best)}`);
+  if (total > best) store.set(key, String(total));
   if (runner.s > 420) { learned = true; store.set("learned", "1"); }
   setTimeout(() => { if (runner.dead && screen === "run") { show("over"); $("again").focus({ preventScroll: true }); } }, 900);
 }
 
+/** A key or a swipe. When it was made is kept until the runner's move is heard, and is judged against the beat then. */
+function press(key: Input) {
+  if (screen !== "run" || runner.dead) return;
+  const heard = runner.t + bank + ((performance.now() - last) / 1000 - sound.latency) * slowmo * tempo;
+  timed = { ...judge(heard), until: performance.now() + 250 };
+  runner.press(key);
+  drain(); // the move is heard at once, not a frame later
+}
+
+/** The runner made a move. In time, it is a drum that stays in the music; out of time, a thud. */
+function beat(voice: Move, pan = 0) {
+  const made = timed && performance.now() < timed.until ? timed : null;
+  timed = null;
+  if (pilot) return;
+  if (!made || mode === "coins") return sound.move(voice, null, pan); // a run for coins is not judged
+  moves++;
+  if (made.on) {
+    streak++; hits++;
+    runner.gain(IN_TIME, 10 + 5 * Math.min(streak, 8));
+    music.keep(voice, made.step, pan);
+    if (mode === "beat" && streak % 3 === 0) layer(1);
+  } else { streak = 0; if (mode === "beat") layer(-2); }
+  stage.beat(made.on);
+  sound.move(voice, made.on, pan);
+  groove(made.on);
+}
+
+/**
+ * In a run by the beat the music is what the runner has earned: every third move in time brings a part
+ * in or on, a move out of time takes two steps away. When all is in, the parts change their tunes.
+ */
+function layer(by: number) {
+  const to = Math.max(0, Math.min(ORDER.length * 3, layers + by));
+  if (by > 0) { const tone = ORDER[(to === layers ? streak / 3 : to - 1) % ORDER.length | 0]; if (to === layers) music.take(tone); stage.took(tone); }
+  layers = to;
+  ORDER.forEach((tone, i) => { music.levels[tone] = Math.max(0, Math.ceil((layers - i) / ORDER.length)); });
+  parts();
+}
+
 function hear(e: RunnerEvent) {
   switch (e.type) {
-    case "shift": stage.shift(e.by, runner); slowmo = 0.62; break;
-    case "blast": stage.wave(runner); stage.flash = 0.14; stage.shake = 1.2; slowmo = 0.3; break;
-    case "stumble": stage.shake = 0.8; break;
-    case "land": stage.shake = Math.max(stage.shake, 0.12); stride = 0; break;
-    case "die": stage.die(e.cause, runner); if (pilot) begin(true); else finish(e.cause); break;
-  }
-  if (pilot) return;
-  switch (e.type) {
-    case "shift": sound.shift(e.by === 2); break;
-    case "die": sound.crash(e.cause === "void"); break;
-    default: sound[e.type]();
+    case "jump": beat("snare"); break;
+    case "slide": beat("shh"); break;
+    case "dive": beat("tick"); break;
+    case "lane": beat("tick", e.by * 0.6); break;
+    case "shift": stage.shift(e.by, runner); slowmo = 0.62; beat("tom", e.by === 2 ? 0 : e.by * 0.5); break;
+    case "note": music.take(e.tone); stage.took(e.tone); parts(); if (!pilot) sound.note(e.tone, runner.t + bank, slowmo * tempo); break;
+    case "coin": {
+      // coins taken one after another ring up a chord; every dozen brings the music a part
+      row = time - rowAt < 0.5 ? row + 1 : 0; rowAt = time;
+      if (!pilot) sound.coin(row);
+      if (runner.coins % COINS_A_PART === 0) { const tone = ORDER[(runner.coins / COINS_A_PART - 1) % ORDER.length]; music.take(tone); stage.took(tone); parts(); }
+      break;
+    }
+    case "land": stage.shake = Math.max(stage.shake, 0.12); if (!pilot) sound.land(); break;
+    case "denied": timed = null; if (!pilot) sound.denied(); break;
+    case "stumble": stage.shake = 0.8; streak = 0; groove(false); if (mode === "beat" && !pilot) layer(-2); if (!pilot) sound.stumble(); break;
+    case "blast": stage.wave(runner); stage.flash = 0.14; stage.shake = 1.2; slowmo = 0.3; if (!pilot) sound.blast(); break;
+    case "die": stage.die(e.cause, runner); if (pilot) begin(true); else { sound.crash(e.cause === "void"); finish(e.cause); } break;
   }
 }
 
@@ -96,25 +187,26 @@ function passing() {
 const HINTS: Record<Hint, string> = { lane: "сменить путь", jump: "прыжок", slide: "подкат", side: "шагнуть на стену", flip: "два раза: на потолок" };
 const ARROW: Record<Input, string> = { left: "←", right: "→", up: "↑", down: "↓" };
 let hinted = "";
-function hint(): boolean {
+function hint() {
   let text = "", key = "";
   if (screen === "run" && !runner.dead && !learned) {
-    const v = speedAt(runner.s);
-    const a = track.actions.find((a) => a.hint && a.s > runner.s - 1 && a.s < runner.s + v * 0.8);
+    const a = track.actions.find((a) => a.hint && a.s > runner.s - 1 && a.s < runner.s + speedAt(runner.s) * 1.1);
     if (a?.hint && a.face === runner.face && (a.hint === "jump" || a.hint === "slide" || a.hint === "flip" || a.lane === runner.lane)) {
       key = ARROW[a.input] + (a.hint === "flip" ? " ↑" : "");
       text = HINTS[a.hint];
     }
   }
-  if (key + text !== hinted) {
-    hinted = key + text;
-    $("hint").classList.toggle("on", !!key);
-    if (key) { $("hint").children[0].textContent = key; $("hint").children[1].textContent = text; }
-  }
-  return !!key;
+  if (key + text === hinted) return;
+  hinted = key + text;
+  $("hint").classList.toggle("on", !!key);
+  if (key) { $("hint").children[0].textContent = key; $("hint").children[1].textContent = text; }
 }
 
-const hud = { score: $("score"), mult: $("mult"), charge: $("charge") };
+const hud = { score: $("score"), mult: $("mult"), charge: $("charge"), groove: $("groove"), parts: $("parts"), coins: $("coins"), tempo: $("tempo") };
+/** Beats a minute, as they are heard. */
+const bpm = () => Math.round((60 / BEAT) * tempo);
+let shown = "";
+for (const p of PARTS) { const i = document.createElement("i"); i.style.setProperty("--c", p.hex); i.title = p.name; hud.parts.append(i); }
 function paint() {
   hud.score.textContent = number.format(runner.score);
   hud.mult.classList.toggle("on", runner.mult > 1);
@@ -122,20 +214,39 @@ function paint() {
   hud.mult.style.setProperty("--v", String(Math.min(1, runner.multT / 7)));
   hud.charge.style.setProperty("--v", String(runner.charge / CHARGE));
   const full = runner.charge >= CHARGE;
-  if (hud.charge.parentElement!.classList.toggle("full", full) === full) $("charge-label").textContent = full ? THEMES[theme].full : "Заряд";
+  if (hud.charge.parentElement!.classList.toggle("full", full) === full) $("charge-label").textContent = full ? "Доска: спасёт один раз" : "До доски";
+  hud.groove.style.setProperty("--b", Math.exp(-(((runner.t + bank) / BEAT) % 1) * 5).toFixed(2));
+  const more = mode === "coins" ? number.format(runner.coins) : mode === "beat" ? `${bpm()} уд/мин` : "";
+  if (more !== shown) { shown = more; (mode === "coins" ? hud.coins : hud.tempo).textContent = more; }
+}
+/** Which parts of the music are in, and how far. */
+function parts() { [...hud.parts.children].forEach((el, i) => { (el as HTMLElement).dataset.l = String(music.levels[i]); }); }
+/** How many moves in a row were in time; `hit` is how the last one went. */
+function groove(hit?: boolean) {
+  const el = hud.groove;
+  el.textContent = hit === false ? "мимо" : streak > 1 ? `в такт ×${streak}` : "в такт";
+  el.className = hit === undefined ? "" : hit ? "on" : "miss";
+  if (hit !== undefined) { void el.offsetWidth; el.classList.add("go"); }
 }
 
-let last = performance.now();
+/** `?fps=all` in the address draws a picture for every one the screen can show. */
+const EVERY = new URLSearchParams(location.search).get("fps") === "all";
+let last = performance.now(), unseen = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
-  if (LITE && now - last < 10) return; // a phone with a 120 Hz screen draws every second frame: the same run for half the heat
+  // a screen that shows 120 pictures a second gets every second one: the same run for half the heat. Behind a menu thirty are enough
+  if (!EVERY && now - last < (screen === "run" ? 10.5 : 27)) return;
+  // and none at all while the window is not the one in use: the picture behind the menu stands still until it is
+  if (screen !== "run" && !document.hasFocus() && ++unseen > 3) { last = now; return; }
+  if (screen === "run" || document.hasFocus()) unseen = 0;
   const real = Math.min(0.05, (now - last) / 1000);
   last = now;
   if (screen === "paused") return;
   time += real;
-  const teach = hint();
-  slowmo += ((teach ? 0.55 : 1) - slowmo) * (1 - Math.exp(-real * (teach ? 12 : 5)));
-  const dt = real * (runner.dead ? 0.35 : slowmo);
+  hint();
+  slowmo += (1 - slowmo) * (1 - Math.exp(-real * 5));
+  tempo = tempoAt(mode, runner.s);
+  const rate = slowmo * tempo, dt = real * (runner.dead ? 0.35 : rate);
 
   if (runner.s >= built) { track.extend(runner.s); built = runner.s + 8; }
   drain(); // keys act at once, and a fast screen may draw before the next step
@@ -145,6 +256,7 @@ function frame(now: number) {
       bank -= DT;
       pilot?.step();
       runner.step();
+      if (mode !== "coins") runner.gain((CHARGE / BOARD_IN) * DT, 0); // for coins the board is bought with them alone
       drain();
     }
     phase = runner.s;
@@ -153,79 +265,23 @@ function frame(now: number) {
     phase += speedAt(runner.s) * dt * Math.max(0, 1 - deadFor * 5);
   }
   for (const o of track.around(runner.s)) if (o.blown) o.blown += dt;
+  if (!pilot && !runner.dead) passing();
 
-  if (!pilot && !runner.dead) {
-    passing();
-    if (runner.grounded && runner.slide <= 0 && (stride -= dt) <= 0) { stride = 0.18; sound.step(); }
-  }
-  const depth = Math.floor(runner.s / SECTOR);
-  if (depth > sector) {
-    sector = depth;
-    stage.flash = 1.1;
-    if (!pilot) {
-      const el = $("depth");
-      el.textContent = THEMES[theme].depth(sector + 1);
-      el.classList.remove("on"); void el.offsetWidth; el.classList.add("on");
-      sound.sectorUp();
-    }
-  }
-  stage.setPalette(sector, 1 - Math.exp(-real * 5));
+  const board = runner.charge >= CHARGE && !runner.dead;
+  if (board !== riding) { riding = board; if (!pilot && !runner.dead) sound.board(board); }
+
+  const depth = Math.floor(runner.s / SECTOR), t = runner.t + bank;
+  if (!pilot && Math.floor((runner.s + speedAt(runner.s) * 2.4) / SECTOR) > heralded) { heralded++; sound.season(); } // heard coming
+  sector = Math.max(sector, depth); // the light changes by itself and is heard coming: no word is put over the picture
+  stage.setLight(runner.s / SECTOR, 1 - Math.exp(-real * 5));
   menu += ((screen === "menu" ? 1 : 0) - menu) * (1 - Math.exp(-real * 3));
-  sound.sector = sector;
-  sound.intensity = screen === "menu" ? 0 : runner.dead ? -1 : 1 + Math.min(1, runner.s / 4000);
-  sound.tick();
+  music.season(sector, t);
+  music.follow(t);
+  const live = screen === "run";
+  sound.tick(t, rate, { live, dead: runner.dead, hunted: runner.hunted > 0, streak, rain: stage.rain, board, stride: runner.grounded && runner.slide <= 0 }, real);
   const s = runner.dead ? runner.s : runner.s + speedAt(runner.s) * bank;
-  stage.render({ track, runner, s, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time);
+  stage.render({ track, runner, music, s, t, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time, screen === "run" ? real : 0);
   if (screen === "run") paint();
-}
-
-// --- themes ---
-
-function dress(id: Grade) { // everything outside the canvas
-  const t = THEMES[id];
-  theme = sound.grade = id;
-  document.body.dataset.theme = id;
-  $("about").textContent = t.about;
-  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content = t.bar;
-}
-function waiting(on: boolean, note = "") {
-  document.body.classList.toggle("loading", on);
-  if (!on) document.body.classList.remove("dressing");
-  for (const id of ["start", "again"]) $<HTMLButtonElement>(id).disabled = on;
-  $("themes-note").textContent = note;
-}
-/** The old world runs on until the new one can be shown. */
-async function choose(id: Grade) {
-  wanted = id; ready = null;
-  $<HTMLInputElement>(`theme-${id}`).checked = true;
-  if (id === theme) { waiting(false); return; }
-  waiting(true, `${THEMES[id].name}: загружается…`);
-  try {
-    const change = await stage.wear(id);
-    if (wanted !== id) return; // another one was picked meanwhile
-    const now = () => {
-      ready = null;
-      change(); dress(id);
-      stage.setPalette(sector, 1); stage.flash = 0.8; last = performance.now();
-      store.set("theme", id);
-      waiting(false);
-    };
-    if (screen === "run") ready = now; else now();
-  } catch {
-    if (wanted !== id) return;
-    wanted = theme; dress(theme);
-    $<HTMLInputElement>(`theme-${theme}`).checked = true;
-    waiting(false, `«${THEMES[id].name}» не загрузился. Проверь сеть и\u00a0выбери ещё раз`);
-  }
-}
-for (const [id, t] of Object.entries(THEMES) as [Grade, (typeof THEMES)[Grade]][]) {
-  const label = document.createElement("label"), input = document.createElement("input"), img = document.createElement("img"), name = document.createElement("span");
-  Object.assign(input, { type: "radio", name: "theme", id: `theme-${id}`, value: id, checked: id === theme });
-  Object.assign(img, { src: t.thumb, alt: "", width: 144, height: 90 });
-  name.textContent = t.name;
-  input.onchange = () => void choose(id);
-  label.append(input, img, name);
-  $("themes-note").before(label);
 }
 
 // --- controls ---
@@ -242,7 +298,7 @@ window.addEventListener("keydown", (e) => {
   if (screen === "run") {
     if (!key) return;
     e.preventDefault();
-    if (!e.repeat) runner.press(key);
+    if (!e.repeat) press(key);
   } else if ((e.code === "Space" || e.code === "Enter") && !e.repeat) {
     e.preventDefault();
     if (screen === "paused") resume(); else start();
@@ -256,7 +312,7 @@ view.addEventListener("pointermove", (e) => {
   if (!from || from.id !== e.pointerId || screen !== "run") return;
   const dx = e.clientX - from.x, dy = e.clientY - from.y;
   if (Math.max(Math.abs(dx), Math.abs(dy)) < 26) return;
-  runner.press(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up");
+  press(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up");
   from = null; // one swipe, one move
 });
 window.addEventListener("pointerup", () => { from = null; });
@@ -267,6 +323,14 @@ function mute() {
   $("mute").setAttribute("aria-pressed", String(sound.muted));
   store.set("muted", sound.muted ? "1" : "");
 }
+for (const m of MODES) {
+  const pick = $<HTMLInputElement>(`mode-${m}`);
+  pick.checked = m === mode;
+  pick.onchange = () => { if (screen !== "menu" || !pick.checked) return; mode = m; store.set("mode", m); document.body.dataset.mode = m; begin(true); };
+}
+document.body.dataset.mode = mode;
+$("leave").onclick = leave;
+$("leave-paused").onclick = leave;
 $("start").onclick = start;
 $("again").onclick = start;
 $("resume").onclick = resume;
@@ -274,25 +338,25 @@ $("pause").onclick = pause;
 $("mute").onclick = (e) => { mute(); (e.currentTarget as HTMLElement).blur(); };
 if (store.get("muted")) mute();
 if (touch) document.body.classList.add("touch");
-window.addEventListener("resize", () => stage.resize());
+window.addEventListener("resize", () => { stage.resize(); unseen = 0; });
 document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+window.addEventListener("blur", pause); // a run does not go on behind another window
 
 begin(true);
-const kept = store.get("theme");
-if (kept && kept !== theme && Object.hasOwn(THEMES, kept)) { // nothing is shown before the chosen world is there
-  dress(kept as Grade); theme = sound.grade = "tunnel";
-  document.body.classList.add("dressing");
-  void choose(kept as Grade);
-}
 if (import.meta.env.DEV) {
   // for looking at a given place: __game.jump(seed, metres) runs there by itself
   Object.assign(window, { __game: {
-    get runner() { return runner; }, get track() { return track; }, stage,
-    theme: choose,
+    get runner() { return runner; }, get track() { return track; }, stage, music, sound,
+    mode(m: Mode) { mode = m; document.body.dataset.mode = m; },
     jump(seed: number, metres: number, screenName: Screen = "run") {
       begin(true, seed); show(screenName);
-      while (runner.s < metres && !runner.dead) { if (runner.s >= built) { track.extend(runner.s); built = runner.s + 8; } pilot!.step(); runner.step(); runner.events = []; }
-      sector = Math.floor(runner.s / SECTOR); stage.reset(runner);
+      while (runner.s < metres && !runner.dead) {
+        if (runner.s >= built) { track.extend(runner.s); built = runner.s + 8; }
+        pilot!.step(); runner.step(); if (mode !== "coins") runner.gain((CHARGE / BOARD_IN) * DT, 0);
+        for (const e of runner.events) if (e.type === "note") music.take(e.tone);
+        runner.events = [];
+      }
+      sector = Math.floor(runner.s / SECTOR); stage.reset(runner); parts();
     },
   } });
 }

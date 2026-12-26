@@ -1,15 +1,19 @@
 import { expect, test } from "bun:test";
-import { mulberry } from "./frame";
+import { DT, mulberry } from "./frame";
 import { distinct, traps } from "./explore";
-import { Runner } from "./runner";
-import { Pilot, Track, TURN_LEN } from "./track";
+import { HALF_BEAT, type Note, Runner } from "./runner";
+import { type Mode, Pilot, Track, TURN_LEN } from "./track";
 
-function play(seed: number, metres: number, late?: () => number) {
-  const track = new Track(seed), runner = new Runner(track), pilot = new Pilot(track, runner, late);
-  const seen = { obstacles: 0, shifts: 0, stumbles: 0, ms: 0 };
+function play(seed: number, metres: number, late?: () => number, mode: Mode = "notes") {
+  const track = new Track(seed, mode), runner = new Runner(track), pilot = new Pilot(track, runner, late);
+  const seen = { obstacles: 0, shifts: 0, stumbles: 0, ms: 0, notes: new Set<Note>(), moves: new Map<number, number>() };
   let next = 0;
   while (runner.s < metres && !runner.dead) {
-    if (runner.s > next) { const t = performance.now(); track.extend(runner.s); seen.ms = Math.max(seen.ms, performance.now() - t); next += 10; }
+    if (runner.s > next) {
+      const t = performance.now(); track.extend(runner.s); seen.ms = Math.max(seen.ms, performance.now() - t); next += 10;
+      for (const n of track.notes) seen.notes.add(n);
+      for (const a of track.actions) seen.moves.set(a.s, a.t);
+    }
     pilot.step();
     runner.step();
     for (const e of runner.events) { if (e.type === "shift") seen.shifts++; if (e.type === "stumble") seen.stumbles++; }
@@ -32,6 +36,62 @@ test("a player who is up to a tenth of a second late survives", () => {
     if (play(seed, 4000, () => r() * 0.1).runner.dead) dead++;
   }
   expect(dead).toBeLessThanOrEqual(3);
+});
+
+test("the way keeps time: its moves fall on halves of a beat", () => {
+  let on = 0, all = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    for (const t of play(seed, 5000).seen.moves.values()) { all++; if (Math.abs(t / HALF_BEAT - Math.round(t / HALF_BEAT)) * HALF_BEAT < DT * 1.01) on++; }
+  }
+  console.log({ moves: all, off: all - on });
+  expect(all).toBeGreaterThan(20 * 150);
+  expect(on / all).toBeGreaterThan(0.99);
+});
+
+test("notes lie where the way goes: all are taken, and nearly all by a player who is late", () => {
+  let laid = 0, taken = 0, late = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const { runner, seen } = play(seed, 4000), r = mulberry(seed), slow = play(seed, 4000, () => r() * 0.1);
+    const passed = [...seen.notes].filter((n) => n.s < runner.s - 5);
+    laid += passed.length; taken += runner.notes;
+    expect(new Set(passed.slice(0, 6).map((n) => n.tone)).size).toBe(6); // one of each first
+    if (!slow.runner.dead) late += slow.runner.notes / passed.length / 20; else late += 1 / 20;
+  }
+  console.log({ laid, perKm: +(laid / 80).toFixed(1), late: +late.toFixed(3) });
+  expect(taken).toBe(laid);
+  expect(laid / 80).toBeGreaterThan(4);
+  expect(late).toBeGreaterThan(0.95);
+});
+
+test("a run by the beat: one deck, three moves, each on a line of the music, and a late player lives", () => {
+  let moves = 0, off = 0, dead = 0, close = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    const { runner, seen, track } = play(seed, 5000, undefined, "beat"), r = mulberry(seed);
+    expect({ seed, dead: runner.dead, stumbles: seen.stumbles, shifts: seen.shifts }).toEqual({ seed, dead: false, stumbles: 0, shifts: 0 });
+    expect(track.notes.length).toBe(0);
+    const times = [...seen.moves.values()].sort((a, b) => a - b);
+    for (const t of times) { moves++; if (Math.abs(t / HALF_BEAT - Math.round(t / HALF_BEAT)) * HALF_BEAT > DT * 1.01) off++; }
+    for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] < HALF_BEAT * 1.5) close++;
+    if (play(seed, 4000, () => r() * 0.1, "beat").runner.dead) dead++;
+  }
+  console.log({ moves, perKm: +(moves / 150).toFixed(1), off, close, dead });
+  expect(off).toBe(0);
+  expect(moves / 150).toBeGreaterThan(25);
+  expect(close).toBeGreaterThan(30); // quick steps aside, half a beat apart, do come
+  expect(dead).toBeLessThanOrEqual(1);
+});
+
+test("coins lie along the way: whoever runs it takes them all", () => {
+  let laid = 0, taken = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const { runner, seen } = play(seed, 3000, undefined, "coins");
+    expect(runner.dead).toBe(false);
+    laid += [...seen.notes].filter((n) => n.s < runner.s - 5).length; taken += runner.coins;
+    expect(runner.notes).toBe(0);
+  }
+  console.log({ laid, perKm: +(laid / 60).toFixed(0) });
+  expect(laid / 60).toBeGreaterThan(150);
+  expect(taken / laid).toBeGreaterThan(0.995);
 });
 
 test("standing still on the controls does not get far", () => {
@@ -103,7 +163,7 @@ test("lone tracks are common, and whole decks get blocked beside them", () => {
   console.log({ one, two, three, sidings, blocked });
   expect(one).toBeGreaterThan(three * 0.2);
   expect(sidings).toBeGreaterThan(40);
-  expect(blocked / sidings).toBeGreaterThan(0.8);
+  expect(blocked / sidings).toBeGreaterThan(0.75); // the rest got a barrier on one of the tracks instead of a train
 });
 
 test("no deck ends without a way off it", () => {

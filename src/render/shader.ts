@@ -1,14 +1,17 @@
 import * as THREE from "three";
+import { VIEW } from "../sim/track";
 
 export const LIGHTS = 8;
 
-export interface Palette { dark: number[]; mid: number[]; glow: number[]; accent: number[] }
-export const PALETTES: Palette[] = [
-  { dark: [0.002, 0.009, 0.022], mid: [0.006, 0.085, 0.17], glow: [0.2, 0.78, 1.15], accent: [1, 0.13, 0.025] },
-  { dark: [0.015, 0.002, 0.004], mid: [0.17, 0.012, 0.014], glow: [1.25, 0.2, 0.1], accent: [0.25, 0.75, 1] },
-  { dark: [0.012, 0.009, 0.005], mid: [0.13, 0.08, 0.028], glow: [1.2, 0.76, 0.32], accent: [0.06, 0.4, 1.1] },
-  { dark: [0.008, 0.009, 0.012], mid: [0.1, 0.11, 0.13], glow: [1.05, 1.1, 1.2], accent: [1.15, 0.03, 0.04] },
-];
+/**
+ * Nothing is there all at once. What lies further along the track than `GONE[1]` is not drawn: the
+ * track itself is not built beyond that. And
+ * from `GONE[0]` on it is the sky behind it that shows more and more: so a house or a stretch of
+ * track comes out of the air instead of being put there.
+ */
+export const GONE: [number, number] = [VIEW - 80, VIEW];
+/** How much of a thing shows that far along the track. */
+export function shown(far: number) { const k = Math.min(1, Math.max(0, (far - GONE[0]) / (GONE[1] - GONE[0]))); return 1 - k * k * (3 - 2 * k); }
 
 /** Uniform objects shared by every material: set once a frame, seen by all. */
 export const U = {
@@ -17,9 +20,6 @@ export const U = {
   uBend: { value: new THREE.Vector2() },
   uTwist: { value: 0 },
   uTurn: { value: new THREE.Vector4(-1e3, 160, 1, 0) },
-  uLightDir: { value: new THREE.Vector3(0, 0, -1) },
-  uDark: { value: new THREE.Color() },
-  uMid: { value: new THREE.Color() },
   uGlow: { value: new THREE.Color() },
   uAccent: { value: new THREE.Color() },
   uFog: { value: 1 / 145 },
@@ -27,11 +27,12 @@ export const U = {
   uUp: { value: new THREE.Vector3(0, 1, 0) },
   uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, // centre, radius
   uWavePower: { value: 0 },
-  uStreak: { value: 0.3 },
   uHalo: { value: 1 },
   uLPos: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector4()) }, // xyz, reach
   uLDir: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector4()) }, // xyz, 1 = spot
   uLCol: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector3()) },
+  uLBall: { value: Array.from({ length: LIGHTS }, () => new THREE.Vector4()) }, // a ball round all that a lamp lights: centre, radius squared
+  uLCount: { value: 0 }, // how many of them are on
 };
 
 /**
@@ -122,130 +123,6 @@ export function bendRigid(m: THREE.Matrix4, z = 0, out = new THREE.Matrix4(), sq
   return out.multiplyMatrices(basis.setPosition(c0), m);
 }
 
-/** Light seen in a direction: a blaze at the end of the shaft, dusk elsewhere. */
-export const ENV = /* glsl */ `
-uniform vec3 uLightDir, uDark, uMid, uGlow, uAccent;
-vec3 env(vec3 d) {
-  float a = max(0.0, dot(d, uLightDir));
-  float a3 = a * a * a, a24 = pow(a, 24.0);
-  return uDark * (0.7 + 0.6 * a) + uMid * (0.75 * a3 + 0.12) + uGlow * (0.42 * a24 * a3 + 1.25 * pow(a, 190.0));
-}`;
-
-const VERT = /* glsl */ `
-attribute vec3 aM; // albedo, gloss, kind
-#ifdef USE_INSTANCING
-attribute vec3 aFx; // seed, lamps on, brightness
-#else
-uniform vec3 uFx;
-#endif
-varying vec3 vP, vN, vL, vLN, vM, vFx;
-${BEND}
-void main() {
-  mat4 m = modelMatrix;
-  vec3 fx;
-#ifdef USE_INSTANCING
-  m = m * instanceMatrix; fx = aFx;
-#else
-  fx = uFx;
-#endif
-  vec4 w = m * vec4(position, 1.0);
-  vP = w.xyz;
-  vN = normalize(mat3(m) * normal);
-#ifdef CURVED
-  vP = bend(vP, vN);
-#endif
-  vL = position * length(m[1].xyz);
-  vLN = normal; vM = aM; vFx = fx;
-  gl_Position = projectionMatrix * viewMatrix * vec4(vP, 1.0);
-}`;
-
-const FRAG = /* glsl */ `
-precision highp float;
-uniform sampler2D uTex;
-uniform float uTime, uFog, uWavePower;
-uniform vec3 uFeet, uUp; uniform vec4 uWave;
-uniform vec4 uLPos[${LIGHTS}], uLDir[${LIGHTS}]; uniform vec3 uLCol[${LIGHTS}];
-varying vec3 vP, vN, vL, vLN, vM, vFx;
-${ENV}
-float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-void main() {
-  // whatever gets between the camera and the runner dissolves
-  if (vP.z > 0.7 && dot(vP - uFeet, uUp) > 0.9) {
-    vec3 chest = uFeet + uUp, line = cameraPosition - chest;
-    float off = length(vP - chest - line * clamp(dot(vP - chest, line) / dot(line, line), 0.0, 1.0));
-    if (hash(gl_FragCoord.xy) > smoothstep(1.3, 3.2, off)) discard;
-  }
-  vec3 view = vP - cameraPosition;
-  float dist = length(view);
-  vec3 V = view / dist, N = normalize(vN);
-  if (!gl_FrontFacing) N = -N;
-  float kind = floor(vM.z + 0.5);
-
-  vec3 an = abs(vLN);
-  vec2 uv = an.x > an.y && an.x > an.z ? vL.zy : an.y > an.z ? vL.xz : vL.xy;
-  uv += vFx.x * 37.0;
-  vec4 t = texture2D(uTex, uv / 7.0), big = texture2D(uTex, uv / 43.0 + 0.3);
-
-  float grime = 0.35 + 0.9 * t.r * (0.5 + big.b);
-  vec3 alb = vec3(vM.x * grime * mix(0.45, 1.0, t.g)) * vFx.z;
-  float gloss = vM.y * smoothstep(0.25, 0.75, 0.6 * big.b + 0.5 * t.b);
-  vec3 bump = vec3(t.r - 0.5, t.b - 0.5, big.r - 0.5) * 0.22;
-  vec3 n = normalize(N + bump);
-
-  vec3 R = reflect(V, n);
-  float fres = 0.05 + 0.95 * pow(1.0 - max(0.0, -dot(V, n)), 4.0);
-  float sky = 0.5 + 0.5 * dot(n, -V);
-  vec3 col = alb * (env(n) * 1.1 + uMid * 0.55 + uGlow * 0.10 * max(0.0, dot(n, uLightDir) + 0.55) + uDark * sky);
-  col += env(R) * fres * (0.10 + 0.9 * gloss) * vFx.z;
-
-  for (int i = 0; i < ${LIGHTS}; i++) {
-    if (uLPos[i].w <= 0.0) continue;
-    vec3 L = uLPos[i].xyz - vP;
-    float d = length(L); L /= d;
-    float f = clamp(1.0 - d / uLPos[i].w, 0.0, 1.0);
-    float att = f * f / (1.0 + d * d * 0.018);
-    if (uLDir[i].w > 0.5) att *= smoothstep(0.86, 0.985, dot(-L, uLDir[i].xyz)) * 2.6;
-    if (att <= 0.0) continue;
-    float dif = max(0.0, dot(n, L)), spec = pow(max(0.0, dot(R, L)), 24.0) * (0.15 + gloss);
-    col += uLCol[i] * att * (alb * dif * 1.6 + spec * 0.6);
-  }
-
-  // the runner's shadow shows where gravity will put them down
-  vec3 q = vP - uFeet; float along = dot(q, uUp);
-  if (along < 0.25) {
-    float r = length(q - uUp * along);
-    col *= 1.0 - 0.8 * smoothstep(1.15, 0.15, r) * exp(along * 0.12);
-  }
-
-  // a gravity turn runs over every surface
-  float wv = length(vP - uWave.xyz) - uWave.w;
-  float edge = exp(-abs(wv) * 0.35) + 0.25 * exp(min(wv, 0.0) * 0.06) * step(wv, 0.0);
-  col += (uAccent * 0.55 + uGlow * 0.2) * edge * uWavePower * (0.15 + t.r) * (1.0 - t.g * 0.7);
-
-  float fog = 1.0 - exp(-pow(dist * uFog, 1.35));
-  vec3 glowing = vec3(0.0);
-  if (kind == 1.0) glowing = vec3(1.0, 0.95, 0.88) * 7.0 * vFx.y;
-  else if (kind == 2.0) glowing = uAccent * 5.0 * vFx.y;
-  else if (kind == 3.0) {
-    vec2 pos = vec2((-vL.z - 0.8) / 3.22, (vL.y + abs(vLN.y) * vL.x) / 3.0);
-    vec2 cell = floor(pos) + floor(vFx.x * 91.0), in1 = fract(pos);
-    float h = hash(cell);
-    float on = step(0.62, h) * (0.6 + 0.4 * step(0.02, fract(h * 7.0 + uTime * 0.05)));
-    vec2 bar = smoothstep(vec2(0.0), vec2(0.12), abs(fract(vec2(vL.z, uv.y) / vec2(0.644, 0.45)) - 0.5) * 2.0);
-    float inside = 0.35 + 0.9 * big.b * t.b + 0.35 * step(0.6, hash(cell + 3.0)); // someone left the light on
-    glowing = mix(uGlow, vec3(1.0, 0.6, 0.28), step(0.8, h) * 0.75) * on * inside * (0.25 + 0.75 * min(bar.x, bar.y)) * 0.3 * vFx.y * step(0.1, in1.x) * step(0.08, in1.y);
-  } else if (kind == 4.0) { col = uDark * 0.3; glowing = uGlow * 0.05; }
-  else if (kind == 5.0) {
-    float chase = fract(uTime * 1.6 + vP.z * 0.02);
-    glowing = uAccent * (1.5 + 7.0 * step(0.55, chase)) * vFx.y;
-  } else if (kind == 6.0) glowing = uAccent * 1.4 * vFx.y;
-  col += glowing;
-  if (vFx.z < 0.5) fog *= 0.72; // giants keep their outline
-  float keep = kind == 0.0 || kind == 4.0 ? 1.0 : 0.62; // lamps cut through the haze
-  col = mix(col, env(V), fog * keep);
-  gl_FragColor = vec4(col, 1.0);
-}`;
-
 /** Tileable concrete: r grain, g panel seams, b stains. */
 function concrete(): THREE.DataTexture {
   const N = 512, data = new Uint8Array(N * N * 4);
@@ -288,43 +165,24 @@ const tex = { value: null as THREE.DataTexture | null };
 export const stains = () => { tex.value ??= concrete(); return tex; };
 
 /**
- * Everything solid. The runner is always at z = 0, the shaft slides past.
- * Curved things are bent corner by corner, the rest is placed already bent.
- */
-export function solid(curved: boolean, fx = new THREE.Vector3(0, 1, 1)) {
-  return new THREE.ShaderMaterial({
-    defines: curved ? { CURVED: 1 } : {},
-    vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide,
-    uniforms: { ...U, uTex: stains(), uFx: { value: fx } },
-  });
-}
-
-/**
  * Edges are averaged before the tone curve, and next to a sun or a lamp the average of light is all
- * light: the edge stays a stair. A world may squeeze what it draws below one and let the stage open
- * it again; drawn so, light is added by `screened`, which cannot go past one.
+ * light: the edge stays a stair. So everything is drawn squeezed below one and opened again by the
+ * stage; light is added by `screened`, which cannot go past one.
  */
 export const PACK = /* glsl */ `vec3 pack(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }`;
 export const UNPACK = /* glsl */ `vec3 unpack(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 0.012); }`;
-const screened = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor } as const;
-const added = { blending: THREE.AdditiveBlending } as const;
+export const screened = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor } as const;
 
 /** A sky is drawn after everything solid and behind it, so only the part that shows is worked out. */
 export const DOME_VERT = /* glsl */ `varying vec3 vD;
   void main() { vD = position; gl_Position = (projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0)).xyww; }`;
 export function behind(sky: THREE.Mesh) { sky.renderOrder = 1; sky.frustumCulled = false; return sky; }
 
-export function backdrop() {
+/** Cones of light in front of headlights. */
+export const cone = () => new THREE.CylinderGeometry(0.75, 4.2, 26, 20, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 13);
+export function beam() {
   return new THREE.ShaderMaterial({
-    depthWrite: false, uniforms: { ...U }, vertexShader: DOME_VERT,
-    fragmentShader: /* glsl */ `varying vec3 vD; ${ENV} void main() { gl_FragColor = vec4(env(normalize(vD)), 1.0); }`,
-  });
-}
-
-/** Additive cones in front of headlights. */
-export function beam(packed = false) {
-  return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.DoubleSide, ...(packed ? screened : added), uniforms: { ...U },
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, ...screened, uniforms: { ...U },
     vertexShader: /* glsl */ `attribute vec3 aFx; varying float vA; varying vec3 vN, vV; varying float vE;
       void main() {
         vec4 w = modelMatrix * instanceMatrix * vec4(position, 1.0);
@@ -337,15 +195,15 @@ export function beam(packed = false) {
       void main() {
         float rim = pow(abs(dot(normalize(vN), vV)), 1.5);
         vec3 c = vec3(1.0, 0.95, 0.86) * vE * uHalo * 0.16 * rim * vA * vA;
-        gl_FragColor = vec4(${packed ? "pack(c)" : "c"}, 1.0);
+        gl_FragColor = vec4(pack(c), 1.0);
       }`,
   });
 }
 
 /** Round glints that stay visible through the haze. */
-export function flare(packed = false) {
+export function flare() {
   return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, ...(packed ? screened : added), uniforms: { ...U },
+    transparent: true, depthWrite: false, ...screened, uniforms: { ...U },
     vertexShader: /* glsl */ `attribute vec3 aFx; varying vec2 vUv; varying vec3 vFx; varying float vD;
       void main() {
         vec4 v = viewMatrix * vec4(instanceMatrix[3].xyz, 1.0);
@@ -357,24 +215,7 @@ export function flare(packed = false) {
       void main() {
         float r = length(vUv), g = pow(max(0.0, 1.0 - r), 3.0) + 0.25 * smoothstep(0.16, 0.05, r);
         vec3 c = mix(vec3(1.0, 0.95, 0.88), uAccent, vFx.x) * g * vFx.y * uHalo * exp(-vD * 0.006);
-        gl_FragColor = vec4(${packed ? "pack(c)" : "c"}, 1.0);
+        gl_FragColor = vec4(pack(c), 1.0);
       }`,
-  });
-}
-
-/** Ash in the air, drawn out by speed. */
-export function ash() {
-  return new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { ...U },
-    vertexShader: /* glsl */ `attribute vec4 aSeed; uniform float uS, uTime, uStreak; varying float vA; ${BEND}
-      void main() {
-        vec3 p = position;
-        p.z = mod(p.z + uS * (0.8 + 0.4 * aSeed.x), 110.0) - 100.0;
-        p.x += sin(uTime * 0.7 + aSeed.y * 40.0) * 0.6; p.y += cos(uTime * 0.5 + aSeed.z * 40.0) * 0.6;
-        p.z -= aSeed.w * uStreak;
-        vA = (1.0 - aSeed.w * 0.8) * smoothstep(-100.0, -60.0, p.z) * (0.2 + aSeed.x);
-        gl_Position = projectionMatrix * viewMatrix * vec4(bend(p), 1.0);
-      }`,
-    fragmentShader: /* glsl */ `varying float vA; uniform vec3 uGlow; void main() { gl_FragColor = vec4(uGlow * vA * 0.35, 1.0); }`,
   });
 }

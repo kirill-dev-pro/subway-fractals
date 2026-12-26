@@ -3,33 +3,43 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <meta name="theme-color" content="#02070d" />
+    <meta name="theme-color" content="#1b1e22" />
     <title>Subway Fractals</title>
-    <meta name="description" content="Бесконечный раннер в шахте, где поезда идут по полу, стенам и потолку, а низ там, где ты бежишь." />
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%23020a14'/><g fill='none' stroke='%239fe4ff'><path d='M3 3h26v26H3z' stroke-width='3' opacity='.45'/><path d='M9 9h14v14H9z' stroke-width='2.5' opacity='.75'/></g><path d='M13 13h6v6h-6z' fill='%23fff'/></svg>" />
+    <meta name="description" content="Раннер в такт: поезда идут по полу, стенам и потолку, а музыка складывается из твоих движений и собранных нот." />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2314161a'/><g fill='none' stroke-width='2.5'><circle cx='16' cy='16' r='11' stroke='%2319e3ff'/><circle cx='16' cy='10.5' r='5.5' stroke='%23ff2fd6'/><circle cx='11.2' cy='18.8' r='5.5' stroke='%23b6ff2e'/><circle cx='20.8' cy='18.8' r='5.5' stroke='%23ff7a1a'/></g></svg>" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
-  <body data-screen="menu" data-theme="tunnel">
+  <body data-screen="menu" class="loading">
     <canvas id="view" aria-label="Игра"></canvas>
 
     <section class="hud" aria-hidden="true">
       <div class="run">
         <div id="score">0</div>
         <div id="mult"><b></b><i></i></div>
+        <div id="coins">0</div>
+        <div id="groove">в такт</div>
+        <div id="parts"></div>
+        <div id="tempo"></div>
       </div>
-      <div class="charge"><span id="charge-label">Заряд</span><i id="charge"></i></div>
+      <div class="charge"><span id="charge-label">До доски</span><i id="charge"></i></div>
     </section>
     <div id="hint" role="status"><kbd></kbd><span></span></div>
-    <div id="depth" aria-hidden="true"></div>
 
     <main class="menu">
       <h1>Subway<br />Fractals</h1>
-      <p id="about">Поезда идут по полу, стенам и&nbsp;потолку. Низ там, где&nbsp;ты&nbsp;бежишь.</p>
-      <button id="start">Бежать</button>
+      <fieldset id="modes">
+        <legend>Во что играть</legend>
+        <label><input type="radio" name="mode" id="mode-notes" value="notes" /><b>Ноты</b><span>Поезда на полу, стенах и&nbsp;потолке. Неоновые ноты добавляют музыке партии, движения в&nbsp;такт становятся ударными</span></label>
+        <label><input type="radio" name="mode" id="mode-coins" value="coins" /><b>Монеты</b><span>Та&nbsp;же трасса без счёта по&nbsp;долям: монеты показывают путь и&nbsp;заряжают доску</span></label>
+        <label><input type="radio" name="mode" id="mode-beat" value="beat" /><b>Такт</b><span>Один путь и&nbsp;три движения. Стрелки приходят ровно на&nbsp;доли; музыка начинается медленно и&nbsp;разгоняется вместе с&nbsp;тобой</span></label>
+      </fieldset>
+      <button id="start" disabled>Бежать</button>
+      <p id="note" role="status">Загружается…</p>
       <dl class="keys">
-        <div><dt>← →</dt><dd>Сменить путь. С&nbsp;крайнего пути&nbsp;— на&nbsp;стену</dd></div>
-        <div><dt>↑</dt><dd>Прыжок. Ещё раз в&nbsp;воздухе&nbsp;— на&nbsp;потолок</dd></div>
+        <div><dt>← →</dt><dd>Сменить путь<span class="turns">. С&nbsp;крайнего пути&nbsp;— на&nbsp;стену</span></dd></div>
+        <div><dt>↑</dt><dd>Прыжок<span class="turns">. Ещё раз в&nbsp;воздухе&nbsp;— на&nbsp;потолок</span></dd></div>
         <div><dt>↓</dt><dd>Подкат</dd></div>
+        <div><dt>Доска</dt><dd><span class="by-beat">Появляется, когда бежишь долго и&nbsp;в&nbsp;такт</span><span class="by-coins">Появляется за&nbsp;80&nbsp;монет</span>. Один раз спасает от&nbsp;удара</dd></div>
       </dl>
     </main>
 
@@ -37,15 +47,10 @@
       <h2 id="cause"></h2>
       <div id="total"></div>
       <p id="stats"></p>
-      <button id="again">Ещё раз</button>
+      <div class="row"><button id="again">Ещё раз</button><button id="leave" class="quiet">Сменить режим</button></div>
     </main>
 
-    <main class="paused"><h2>Пауза</h2><button id="resume">Дальше</button></main>
-
-    <fieldset id="themes">
-      <legend>Оформление</legend>
-      <p id="themes-note" role="status"></p>
-    </fieldset>
+    <main class="paused"><h2>Пауза</h2><div class="row"><button id="resume">Дальше</button><button id="leave-paused" class="quiet">Сменить режим</button></div></main>
 
     <nav>
       <button id="mute" aria-pressed="false">Звук</button>

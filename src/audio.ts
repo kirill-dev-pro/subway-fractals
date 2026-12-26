@@ -1,82 +1,141 @@
-import type { Grade } from "./render/pool";
+import { BASS, type Hit, LEAD, type Move, type Music, PAD, pitch, STEP } from "./music/score";
 
-const semi = (n: number) => 2 ** (n / 12);
-/** Wind: a waltz of eight bars. Roots in semitones from C, minor or not; the tune in eighths from C5, a rest is null. */
-const CHORDS: [number, boolean][] = [[5, false], [7, false], [4, true], [9, true], [2, true], [7, false], [0, false], [0, false]];
-const _ = null, TUNE = [
-  0, _, _, -3, _, 0, 2, _, _, -1, _, 2, 4, _, 2, -1, _, _, 0, _, _, _, _, -3,
-  2, _, _, 5, _, 4, 2, _, -1, _, -5, _, 0, _, _, _, _, _, _, _, _, 7, _, 4,
-];
+/** One voice that sings a note at a time: oscillators that never stop, a filter and a loudness to play them with. */
+interface Mono { oscs: [OscillatorNode, number][]; filter: BiquadFilterNode; amp: GainNode }
+type Shape = [type: OscillatorType, ratio: number, level: number, detune: number];
 
-/** Everything heard is synthesised. The shaft is a slow machine that wakes up as you run, the wind a music box and strings, the city its own noise. */
+/**
+ * Everything heard is synthesised. The music is written in `music/score.ts`; here it is played, a
+ * sixteenth at a time, a little ahead of the run. Its clock is the run's own, so that when the run
+ * slows down for a moment the music slows down with it and stays on the track's beat.
+ */
 export class Sound {
-  grade: Grade = "tunnel";
-  private echo!: GainNode;
-  private bed!: GainNode;
-  private ctx: AudioContext | null = null;
-  private out!: GainNode;
-  private music!: GainNode;
-  private noise!: AudioBuffer;
-  private pad!: BiquadFilterNode;
-  private pads: OscillatorNode[] = [];
-  private next = 0;
-  private stepNo = 0;
-  private chain = 0;
-  private lastCoin = 0;
-  /** 0 menu, 1 run, grows with speed; -1 after a crash. */
-  intensity = 0;
-  sector = 0;
   muted = false;
+  private ctx: BaseAudioContext | null = null;
+  private out!: GainNode;
+  private bus!: GainNode; // all the music
+  private tone!: BiquadFilterNode; // closes when the runner is out of time, opens when in
+  private duck!: GainNode; // what makes room for the kick
+  private echo!: GainNode;
+  private room!: GainNode;
+  private noise!: AudioBuffer;
+  private bass!: Mono;
+  private arp!: Mono;
+  private lead!: Mono;
+  private pad!: { oscs: OscillatorNode[]; filter: BiquadFilterNode; gate: GainNode; level: GainNode };
+  private rain!: GainNode;
+  private hover!: GainNode;
+  private cursor = 0;
+  private open = 0; // how far the tone filter is open, 0 to 1
+  private dull = 0; // seconds it stays shut after a move out of time
+  private state = 0; // 1 after a blow, 2 when the run is over
 
-  wake() {
-    if (this.ctx) { void this.ctx.resume(); return; }
-    const c = (this.ctx = new AudioContext());
+  constructor(private music: Music) {}
+
+  /** Seconds between asking for a sound and hearing it; a move is judged by what was heard. */
+  get latency() {
+    const c = this.ctx as AudioContext | null;
+    return c ? Math.min(0.2, (c.outputLatency || 0) + (c.baseLatency || 0)) : 0;
+  }
+
+  /** Starts sound on the first key or touch; `into` is for rendering a stretch of music to a file. */
+  wake(into?: BaseAudioContext) {
+    if (this.ctx) { void (this.ctx as AudioContext).resume?.(); return; }
+    const c = (this.ctx = into ?? new AudioContext()), gain = (v: number, to?: AudioNode) => { const g = c.createGain(); g.gain.value = v; if (to) g.connect(to); return g; };
     const comp = c.createDynamicsCompressor();
-    comp.threshold.value = -16; comp.ratio.value = 5;
-    this.out = c.createGain();
-    this.out.gain.value = this.muted ? 0 : 0.8;
-    this.out.connect(comp).connect(c.destination);
-    this.music = c.createGain();
-    this.music.gain.value = 0.55;
-    this.music.connect(this.out);
+    comp.threshold.value = -15; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.18;
+    comp.connect(c.destination);
+    this.out = gain(this.muted ? 0 : 0.85, comp);
+    this.tone = c.createBiquadFilter();
+    this.tone.type = "lowpass"; this.tone.frequency.value = 6000; this.tone.Q.value = 0.6;
+    this.tone.connect(gain(0.6, this.out));
+    this.bus = gain(1, this.tone);
+    this.duck = gain(1, this.bus);
+
     this.noise = c.createBuffer(1, c.sampleRate * 2, c.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    this.pad = c.createBiquadFilter();
-    this.pad.type = "lowpass"; this.pad.frequency.value = 260; this.pad.Q.value = 3;
-    const g = c.createGain(); g.gain.value = 0.11;
-    this.pad.connect(g).connect(this.music);
-    for (const [r, det] of [[1, -7], [1, 6], [1.5, 3], [2.4, -4]]) {
-      const o = c.createOscillator();
-      o.type = "sawtooth"; o.detune.value = det; o.frequency.value = 55 * r;
-      (o as OscillatorNode & { ratio: number }).ratio = r;
-      o.connect(this.pad); o.start(); this.pads.push(o);
-    }
-    // an echo for plucked notes, and air that is always there outdoors
-    this.echo = c.createGain();
-    const delay = c.createDelay(1), back = c.createGain(), wet = c.createGain();
-    delay.delayTime.value = 0.33; back.gain.value = 0.38; wet.gain.value = 0.45;
-    this.echo.connect(this.music); this.echo.connect(delay); delay.connect(back).connect(delay); delay.connect(wet).connect(this.music);
-    const air = c.createBufferSource(), low = c.createBiquadFilter();
-    air.buffer = this.noise; air.loop = true; low.type = "bandpass"; low.frequency.value = 420; low.Q.value = 0.5;
-    this.bed = c.createGain(); this.bed.gain.value = 0;
-    air.connect(low).connect(this.bed).connect(this.music); air.start();
-    this.next = c.currentTime + 0.1;
+
+    // an echo three sixteenths long, and a room
+    this.echo = gain(1);
+    const delay = c.createDelay(1), back = gain(0.36), damp = c.createBiquadFilter();
+    delay.delayTime.value = STEP * 3; damp.type = "lowpass"; damp.frequency.value = 2600;
+    this.echo.connect(delay); delay.connect(damp).connect(back).connect(delay); damp.connect(gain(0.5, this.bus));
+    this.room = gain(1);
+    const hall = c.createConvolver(), len = Math.floor(c.sampleRate * 1.5), ir = c.createBuffer(2, len, c.sampleRate);
+    for (let ch = 0; ch < 2; ch++) { const x = ir.getChannelData(ch); for (let i = 0; i < len; i++) x[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 3; }
+    hall.buffer = ir;
+    this.room.connect(hall).connect(gain(0.32, this.bus));
+
+    this.bass = this.mono([["sawtooth", 1, 0.5, 0], ["square", 0.5, 0.42, 0], ["sine", 1, 0.5, 0]], gain(0.5, this.duck), 3);
+    this.arp = this.mono([["sawtooth", 1, 0.4, -6], ["triangle", 1, 0.7, 5]], gain(0.2, this.duck), 2);
+    this.arp.amp.connect(gain(0.1, this.echo));
+    this.lead = this.mono([["square", 1, 0.3, 0], ["sawtooth", 1, 0.3, 7], ["triangle", 2, 0.15, 0]], gain(0.17, this.bus), 1.5);
+    this.lead.amp.connect(gain(0.08, this.echo)); this.lead.amp.connect(gain(0.1, this.room));
+    const wobble = c.createOscillator(), depth = gain(5);
+    wobble.frequency.value = 5.3; wobble.connect(depth); wobble.start();
+    for (const [o] of this.lead.oscs) depth.connect(o.detune);
+
+    const filter = c.createBiquadFilter(), gate = gain(1), level = gain(0.05, this.duck);
+    filter.type = "lowpass"; filter.frequency.value = 500; filter.Q.value = 1.2;
+    filter.connect(gate).connect(level); level.connect(gain(0.6, this.room));
+    this.pad = { oscs: [-7, 6, -4, 5].map((det, i) => { const o = c.createOscillator(); o.type = i % 2 ? "sawtooth" : "triangle"; o.detune.value = det; o.frequency.value = 110; o.connect(filter); o.start(); return o; }), filter, gate, level };
+
+    // rain on the roofs, and the hum of a board
+    const drops = c.createBufferSource(), wide = c.createBiquadFilter();
+    drops.buffer = this.noise; drops.loop = true; wide.type = "bandpass"; wide.frequency.value = 1900; wide.Q.value = 0.35;
+    this.rain = gain(0, this.out);
+    drops.connect(wide).connect(this.rain); drops.start();
+    const hum = c.createOscillator(), hum2 = c.createOscillator(), low = c.createBiquadFilter(), sway = c.createOscillator(), swing = gain(0.3);
+    hum.type = "sawtooth"; hum.frequency.value = 82; hum2.type = "sawtooth"; hum2.frequency.value = 123.5; low.type = "lowpass"; low.frequency.value = 420; low.Q.value = 4;
+    this.hover = gain(0, this.out);
+    const trem = gain(0.7, this.hover);
+    sway.frequency.value = 6.02; sway.connect(swing).connect(trem.gain);
+    hum.connect(low); hum2.connect(low); low.connect(trem);
+    for (const o of [hum, hum2, sway]) o.start();
   }
 
-  setMuted(m: boolean) { this.muted = m; if (this.ctx) this.out.gain.setTargetAtTime(m ? 0 : 0.8, this.ctx.currentTime, 0.05); }
-  sleep() { void this.ctx?.suspend(); }
+  private mono(shapes: Shape[], dest: AudioNode, q: number): Mono {
+    const c = this.ctx!, filter = c.createBiquadFilter(), amp = c.createGain();
+    filter.type = "lowpass"; filter.frequency.value = 800; filter.Q.value = q;
+    amp.gain.value = 0;
+    filter.connect(amp).connect(dest);
+    const oscs = shapes.map(([type, ratio, level, detune]): [OscillatorNode, number] => {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = type; o.detune.value = detune; g.gain.value = level;
+      o.connect(g).connect(filter); o.start();
+      return [o, ratio];
+    });
+    return { oscs, filter, amp };
+  }
 
-  private tone(type: OscillatorType, from: number, to: number, len: number, vol: number, at = 0, dest: AudioNode = this.out) {
+  private sing(v: Mono, f: number, at: number, len: number, vol: number, bright: number, glide = 0) {
+    for (const [o, ratio] of v.oscs) {
+      o.frequency.cancelScheduledValues(at);
+      if (glide) o.frequency.setTargetAtTime(f * ratio, at, glide); else o.frequency.setValueAtTime(f * ratio, at);
+    }
+    v.amp.gain.cancelScheduledValues(at);
+    v.amp.gain.setTargetAtTime(vol, at, 0.005);
+    v.amp.gain.setTargetAtTime(0, at + len, 0.04);
+    v.filter.frequency.cancelScheduledValues(at);
+    v.filter.frequency.setTargetAtTime(bright, at, 0.004);
+    v.filter.frequency.setTargetAtTime(Math.max(120, bright * 0.3), at + 0.03, Math.max(0.05, len * 0.6));
+  }
+
+  setMuted(m: boolean) { this.muted = m; if (this.ctx) this.out.gain.setTargetAtTime(m ? 0 : 0.85, this.ctx.currentTime, 0.05); }
+  sleep() { void (this.ctx as AudioContext | null)?.suspend?.(); }
+
+  private blip(type: OscillatorType, from: number, to: number, len: number, vol: number, at = 0, dest: AudioNode = this.out, pan = 0) {
     const c = this.ctx; if (!c) return;
     const t = Math.max(c.currentTime, at), o = c.createOscillator(), g = c.createGain();
     o.type = type;
     o.frequency.setValueAtTime(from, t);
     o.frequency.exponentialRampToValueAtTime(Math.max(20, to), t + len);
     g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(vol, t + 0.005);
+    g.gain.linearRampToValueAtTime(vol, t + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0008, t + len);
-    o.connect(g).connect(dest); o.start(t); o.stop(t + len + 0.02);
+    if (pan) { const p = c.createStereoPanner(); p.pan.value = pan; o.connect(g).connect(p).connect(dest); } else o.connect(g).connect(dest);
+    o.start(t); o.stop(t + len + 0.02);
   }
   private hiss(type: BiquadFilterType, from: number, to: number, len: number, vol: number, o: { at?: number; attack?: number; pan?: number; q?: number; dest?: AudioNode } = {}) {
     const c = this.ctx; if (!c) return;
@@ -85,115 +144,182 @@ export class Sound {
     f.type = type; f.Q.value = o.q ?? 1;
     f.frequency.setValueAtTime(from, t);
     f.frequency.exponentialRampToValueAtTime(to, t + len);
-    const a = o.attack ?? 0.004;
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(vol, t + a);
+    g.gain.exponentialRampToValueAtTime(vol, t + (o.attack ?? 0.003));
     g.gain.exponentialRampToValueAtTime(0.0006, t + len);
     p.pan.value = o.pan ?? 0;
     src.connect(f).connect(g).connect(p).connect(o.dest ?? this.out);
     src.start(t, Math.random()); src.stop(t + len + 0.02);
   }
+  /** A struck bell: one sine bent by another. */
+  private bell(f: number, at: number, len: number, vol: number, pan: number) {
+    const c = this.ctx!, car = c.createOscillator(), bend = c.createOscillator(), index = c.createGain(), g = c.createGain(), p = c.createStereoPanner();
+    car.frequency.value = f; bend.frequency.value = f * 3.5;
+    index.gain.setValueAtTime(f * 1.8, at); index.gain.exponentialRampToValueAtTime(f * 0.05, at + len * 0.5);
+    g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(vol, at + 0.003); g.gain.exponentialRampToValueAtTime(0.0008, at + len);
+    p.pan.value = pan;
+    bend.connect(index).connect(car.frequency);
+    car.connect(g).connect(p); p.connect(this.bus); p.connect(this.room); p.connect(this.echo);
+    car.start(at); bend.start(at); car.stop(at + len + 0.02); bend.stop(at + len + 0.02);
+  }
 
-  /** Call every frame; keeps the beat scheduled a little ahead. */
-  tick() {
-    const c = this.ctx; if (!c || c.state !== "running") return;
-    if (this.next < c.currentTime - 0.3) this.next = c.currentTime;
-    const live = this.intensity > 0;
-    const breath = 0.75 + 0.25 * Math.sin(c.currentTime * 0.45) + 0.15 * Math.sin(c.currentTime * 1.1);
-    this.bed.gain.setTargetAtTime({ tunnel: 0, wind: 0.05, city: this.sector % 4 === 2 ? 0.3 : 0.13 }[this.grade] * breath, c.currentTime, 0.4);
-    if (this.grade === "wind") return this.waltz(c, live);
-    if (this.grade === "city") return this.street(c, live);
-    this.pad.frequency.setTargetAtTime(this.intensity < 0 ? 110 : 240 + this.intensity * 260, c.currentTime, 0.6);
-    const bpm = 122 + this.intensity * 6, roots = [55, 51.91, 46.25, 58.27];
-    while (this.next < c.currentTime + 0.12) {
-      const n = this.stepNo++, t = this.next, i = n % 16, bar = Math.floor(n / 16);
-      const root = roots[this.sector % 4] * [1, 1, 0.8909, 1.0595][Math.floor(bar / 2) % 4];
-      if (i === 0) for (const o of this.pads) o.frequency.setTargetAtTime(root * (o as OscillatorNode & { ratio: number }).ratio, t, 0.15);
-      if (live) {
-        if (i % 4 === 0) { this.tone("sine", 150, 42, 0.26, 0.75, t, this.music); this.hiss("highpass", 3000, 2000, 0.02, 0.12, { at: t, dest: this.music }); }
-        const riff = [1, 0, 1, 2, 0, 1, 0, 1.5, 1, 0, 1, 0, 2.378, 0, 2, 0][i];
-        if (riff && i % 4) this.tone("sawtooth", root * riff, root * riff * 0.98, 0.14, 0.2 + 0.05 * this.intensity, t, this.pad);
-        if (this.intensity > 1.15 && i % 4 === 2) this.hiss("highpass", 8000, 7000, 0.05, 0.13, { at: t, dest: this.music });
-        if (this.intensity > 1.4 && (i === 4 || i === 12)) this.hiss("bandpass", 1800, 900, 0.16, 0.3, { at: t, dest: this.music });
-        if (bar % 4 === 3 && i === 12) this.tone("square", root * 8, root * 7.6, 0.5, 0.025, t, this.music);
-      }
-      this.next += 60 / bpm / 4;
+  // --- drums ---
+
+  private kick(at: number, vel: number) {
+    this.blip("sine", 165, 44, 0.3, 0.95 * vel, at, this.bus);
+    this.hiss("highpass", 2500, 1500, 0.015, 0.1 * vel, { at, dest: this.bus });
+    const d = this.duck.gain;
+    d.cancelScheduledValues(at); d.setTargetAtTime(0.45, at, 0.005); d.setTargetAtTime(1, at + 0.05, 0.09);
+  }
+  private drum(voice: Move, at: number, vel: number, pan: number, dest: AudioNode = this.bus) {
+    switch (voice) {
+      case "snare":
+        this.hiss("bandpass", 2400, 1500, 0.19, 0.5 * vel, { at, q: 0.7, pan, dest });
+        this.hiss("highpass", 6000, 5000, 0.11, 0.2 * vel, { at, pan, dest });
+        this.blip("triangle", 210, 150, 0.1, 0.4 * vel, at, dest, pan);
+        break;
+      case "shh": this.hiss("bandpass", 5200, 1100, 0.36, 0.34 * vel, { at, q: 1.6, attack: 0.02, pan, dest }); break;
+      case "tick":
+        this.blip("sine", pan < 0 ? 620 : 830, pan < 0 ? 560 : 760, 0.07, 0.42 * vel, at, dest, pan);
+        this.hiss("bandpass", 3800, 3000, 0.03, 0.2 * vel, { at, q: 3, pan, dest });
+        break;
+      case "tom":
+        this.blip("sine", 150, 62, 0.42, 0.75 * vel, at, dest, pan);
+        this.blip("triangle", 300, 124, 0.2, 0.2 * vel, at, dest, pan);
+        break;
     }
   }
 
-  private strings(t: number, notes: number[], slide: number) { this.pads.forEach((o, i) => o.frequency.setTargetAtTime(notes[i], t, slide)); }
-  private pluck(f: number, vol: number, t: number, len = 0.9) { this.tone("triangle", f, f, len, vol, t, this.echo); this.tone("sine", f * 2, f * 2, len * 0.5, vol * 0.35, t, this.echo); }
+  // --- the music ---
 
-  private waltz(c: AudioContext, live: boolean) {
-    this.pad.frequency.setTargetAtTime(this.intensity < 0 ? 160 : 420 + Math.max(0, this.intensity) * 260, c.currentTime, 0.6);
-    const beat = 60 / (this.intensity > 0 ? 118 + this.intensity * 8 : 100) / 2, key = 261.63 * semi([0, 2, -3, 5][this.sector % 4]);
-    while (this.next < c.currentTime + 0.12) {
-      const n = this.stepNo++, t = this.next, i = n % 6, bar = Math.floor(n / 6) % 8, turn = Math.floor(n / 48);
-      const [r, minor] = CHORDS[bar], third = minor ? 3 : 4, root = r > 6 ? r - 12 : r;
-      if (i === 0) this.strings(t, [root - 12, root - 5, root + third, root + 12].map((x) => (key / 2) * semi(x)), 0.12);
-      const arp = [root, root + 7, root + 12, root + 12 + third, root + 12, root + 7][i];
-      this.pluck((key / 2) * semi(arp), (live ? 0.13 : 0.1) * (i ? 0.7 : 1), t);
-      if (live) {
-        const note = TUNE[bar * 6 + i];
-        if (note !== null && turn % 2 === 1) { this.pluck(key * 2 * semi(note), 0.13, t, 1.3); this.tone("sine", key * semi(note), key * semi(note), 0.7, 0.06, t, this.echo); }
-        if (i === 0) this.tone("sine", 118, 60, 0.22, 0.4, t, this.music);
-        if (i === 2 || i === 4) this.hiss("highpass", 6000, 5000, 0.06, 0.05 + 0.02 * this.intensity, { at: t, dest: this.music });
-        if (this.intensity > 1.3 && i % 2) this.hiss("highpass", 9000, 8000, 0.03, 0.035, { at: t, dest: this.music });
+  /** Plays what the score has on sixteenth `k` at the moment `at`. */
+  schedule(k: number, at: number) {
+    const m = this.music, lit = 0.35 + 0.65 * this.open;
+    for (const h of m.step(k)) this.play(h, at, lit);
+  }
+
+  private play(h: Hit, at: number, lit: number) {
+    const f = pitch(h.midi), len = h.len * STEP, L = this.music.levels;
+    switch (h.voice) {
+      case "kick": return this.kick(at, h.vel);
+      case "theme":
+        this.blip("triangle", f, f, 0.55, 0.2 * h.vel, at, this.bus, h.pan);
+        return this.blip("sine", f * 2, f * 2, 0.3, 0.06 * h.vel, at, this.echo, h.pan);
+      case "bass": return this.sing(this.bass, f, at, len * 0.9, h.vel, (L[BASS] > 1 ? 900 : 520) * (0.6 + lit), 0.012);
+      case "hat": return this.hiss("highpass", 8500, 7500, 0.045, 0.16 * h.vel, { at, pan: h.pan, dest: this.bus });
+      case "open": return this.hiss("highpass", 7000, 6000, 0.3, 0.15 * h.vel, { at, pan: h.pan, dest: this.bus });
+      case "arp": return this.sing(this.arp, f, at, len * 0.7, h.vel, 1500 + 2600 * lit);
+      case "lead": return this.sing(this.lead, f, at, len * 0.92, h.vel, 1300 + 1900 * lit, L[LEAD] > 1 ? 0.025 : 0.008);
+      case "bell": return this.bell(f, at, 0.5 + len, 0.085 * h.vel, h.pan);
+      case "pad": {
+        const p = this.pad, l = L[PAD];
+        this.chord = h.chord!;
+        h.chord!.forEach((n, i) => p.oscs[i].frequency.setTargetAtTime(pitch(n), at, 0.07));
+        p.level.gain.setTargetAtTime([0.045, 0.085, 0.105, 0.14][l], at, 0.3);
+        p.filter.frequency.setTargetAtTime([420, 800, 1300, 2100][l] * (0.5 + lit), at, 0.3);
+        if (l < 3) p.gate.gain.setTargetAtTime(1, at, 0.05);
+        return;
       }
-      this.next += beat;
+      case "gate": return void this.pad.gate.gain.setTargetAtTime(h.vel, at, 0.012);
+      default: return this.drum(h.voice, at, h.vel, h.pan);
     }
   }
 
-  private street(c: AudioContext, live: boolean) {
-    this.pad.frequency.setTargetAtTime(this.intensity < 0 ? 90 : 170 + Math.max(0, this.intensity) * 110, c.currentTime, 0.8);
-    const root = [49, 43.65, 46.25, 41.2][this.sector % 4];
-    while (this.next < c.currentTime + 0.12) {
-      const n = this.stepNo++, t = this.next, i = n % 16, bar = Math.floor(n / 16);
-      if (i === 0) this.strings(t, [1, 1.4983, 2, bar % 4 < 2 ? 2.378 : 2.245].map((x) => root * x), 0.9);
-      if (live) {
-        if (i % 8 < 2) { this.hiss("bandpass", 1500, 700, 0.07, i % 8 ? 0.2 : 0.3, { at: t, q: 2.5, dest: this.music }); this.tone("sine", 96, 70, 0.08, 0.2, t, this.music); } // wheels over a joint
-        if (i === 0) this.tone("sine", 74, 38, 0.7, 0.55, t, this.music);
-        if (this.intensity > 1.25 && i % 4 === 2) this.tone("sine", root * 2, root * 1.96, 0.16, 0.28, t, this.music);
+  /**
+   * Call every frame with the run's own time and how fast it passes. Sixteenths are handed to the
+   * sound card a tenth of a second ahead; the rest follows how the run is going.
+   */
+  tick(t: number, rate: number, s: { live: boolean; dead: boolean; hunted: boolean; streak: number; rain: number; board: boolean; stride: boolean }, dt: number) {
+    const c = this.ctx as AudioContext | null; if (!c || c.state !== "running") return;
+    const now = c.currentTime;
+    if (s.live && !s.dead && rate > 0.05) {
+      if (this.cursor * STEP < t - 0.03 || this.cursor * STEP > t + 1) this.cursor = Math.ceil(t / STEP); // a run begins, or a frame took too long
+      for (; this.cursor * STEP < t + 0.1 * rate; this.cursor++) {
+        const at = Math.max(now, now + (this.cursor * STEP - t) / rate); // never before now: a step a frame late is played at once
+        this.schedule(this.cursor, at);
+        if (s.stride && !s.board) this.hiss("bandpass", 2600, 1500, 0.05, this.cursor % 2 ? 0.05 : 0.075, { at, q: 0.8, pan: this.cursor % 2 ? 0.15 : -0.15 }); // gravel underfoot, in time
       }
-      const luck = Math.abs(Math.sin(n * 127.1) * 43758.5) % 1;
-      if (i % 4 === 0 && luck < 0.3) this.pluck(root * 8 * semi([0, 3, 7, 10, 14][Math.floor(luck * 50) % 5]), 0.07, t, 2.4);
-      this.next += 60 / (104 + Math.max(0, this.intensity) * 8) / 4;
     }
+    // in time the music is bright, a move out of time shuts it for a moment, a blow for as long as it hurts
+    this.dull = Math.max(0, this.dull - dt);
+    this.open += (Math.min(1, s.streak / 4) - this.open) * (1 - Math.exp(-dt * 3));
+    const cut = s.dead ? 180 : !s.live ? 500 : s.hunted ? 650 : this.dull > 0 ? 800 : 3600 + 12000 * this.open;
+    this.tone.frequency.setTargetAtTime(cut, now, s.dead ? 0.5 : this.dull > 0 || s.hunted ? 0.03 : 0.25);
+    this.bus.gain.setTargetAtTime(s.live ? 1 : 0.5, now, 0.4);
+    const state = s.dead ? 2 : s.hunted ? 1 : 0;
+    if (state !== this.state) this.tape([0, -40, -1700][state], state === 2 ? 0.7 : 0.1);
+    this.state = state;
+    if (!s.live || s.dead) this.pad.gate.gain.setTargetAtTime(1, now, 0.1);
+    this.rain.gain.setTargetAtTime(0.16 * s.rain * (0.8 + 0.2 * Math.sin(now * 0.5)), now, 0.5);
+    this.hover.gain.setTargetAtTime(s.board && s.live && !s.dead ? 0.05 : 0, now, 0.15);
   }
 
-  step() {
-    if (this.grade === "wind") return this.hiss("bandpass", 900, 500, 0.07, 0.07, { q: 0.8, attack: 0.012 });
-    if (this.grade === "city") return this.hiss("bandpass", 2400, 1300, 0.075, 0.13, { q: 0.7 }); // gravel
-    this.hiss("bandpass", 420, 180, 0.06, 0.13, { q: 1.5 });
+  /** The tape slows: everything that is held sinks by so many hundredths of a semitone. */
+  private tape(cents: number, over: number) {
+    const now = this.ctx!.currentTime;
+    for (const o of [...this.bass.oscs, ...this.arp.oscs].map((x) => x[0])) o.detune.setTargetAtTime(cents, now, over);
+    this.pad.oscs.forEach((o, i) => o.detune.setTargetAtTime(cents + [-7, 6, -4, 5][i], now, over));
   }
-  jump() { this.hiss("bandpass", 500, 1500, 0.16, 0.14, { attack: 0.03 }); this.tone("sine", 180, 330, 0.14, 0.08); }
-  land() { this.tone("sine", 110, 48, 0.14, 0.4); this.hiss("lowpass", 900, 200, 0.1, 0.25); }
-  slide() { this.hiss("bandpass", 2600, 900, 0.5, 0.16, { q: 2 }); }
-  denied() { this.tone("square", 92, 86, 0.16, 0.1); }
-  shift(flip: boolean) {
-    this.hiss("bandpass", 200, 3200, 0.32, 0.42, { attack: 0.26, q: 2.5 });
-    this.tone("sine", flip ? 260 : 210, 28, flip ? 0.95 : 0.65, 0.75);
-    this.tone("triangle", flip ? 330 : 392, flip ? 660 : 588, 0.4, 0.07);
+
+  /** A run starts: the music goes back to its first bars. */
+  reset() {
+    if (!this.ctx) return;
+    this.cursor = 0; this.open = 0; this.dull = 0; this.state = 0; this.run = 0;
+    this.tape(0, 0.02);
+    for (const v of [this.bass, this.arp, this.lead]) { v.amp.gain.cancelScheduledValues(0); v.amp.gain.setTargetAtTime(0, this.ctx.currentTime, 0.02); }
+    this.riser(1.3);
   }
-  coin() {
+
+  // --- what the runner does ---
+
+  /**
+   * A move, heard at once. In time it is a drum, and the score keeps it; out of time it is a thud
+   * and the music ducks; `null` is a move nobody timed.
+   */
+  move(voice: Move, on: boolean | null, pan = 0) {
     const c = this.ctx; if (!c) return;
-    this.chain = c.currentTime - this.lastCoin < 0.4 ? this.chain + 1 : 0;
-    this.lastCoin = c.currentTime;
-    const scale = this.grade === "wind" ? [0, 2, 4, 7, 9] : [0, 3, 5, 7, 10], n = Math.min(this.chain, 14);
-    const f = 440 * 2 ** ((scale[n % 5] + 12 * Math.floor(n / 5)) / 12);
-    if (this.grade === "wind") return this.pluck(f * semi(3), 0.13, 0, 0.5);
-    if (this.grade === "city") { for (const [r, v] of [[4, 0.05], [6.27, 0.035], [9.1, 0.02]]) this.tone("sine", f * r * 0.9, f * r * 0.9, 0.4, v); return; } // brass rings
-    this.tone("triangle", f, f, 0.2, 0.1); this.tone("sine", f * 2, f * 2, 0.32, 0.045);
+    if (on === false) {
+      this.dull = 0.3;
+      this.blip("sine", 120, 70, 0.09, 0.28, 0, this.out, pan);
+      return this.hiss("lowpass", 700, 300, 0.08, 0.3, { pan });
+    }
+    this.drum(voice, c.currentTime, on ? 1 : 0.6, pan, on ? this.bus : this.out);
+    if (on) this.bell(pitch(this.chord[[2, 0, 1, 3][this.run++ % 4]] + 24), c.currentTime, 0.3, 0.035, pan); // a note of the chord answers, the next one each time
+  }
+
+  /** A note picked up: its part answers with the chord, upwards, on the next sixteenths. */
+  note(tone: number, t: number, rate: number) {
+    const c = this.ctx; if (!c) return;
+    const k = Math.ceil(t / STEP), at = c.currentTime + Math.max(0, (k * STEP - t) / Math.max(0.05, rate));
+    const chord = this.chord;
+    const up = tone === BASS ? -12 : tone === PAD ? 12 : 24;
+    [chord[0], chord[2], chord[0] + 12, chord[1] + 12].forEach((n, i) => this.bell(pitch(n + up + 12), at + i * STEP, 0.9, 0.11 - i * 0.015, (i - 1.5) * 0.4));
+    this.hiss("bandpass", 1200, 9000, 0.5, 0.16, { at, attack: 0.3, q: 1.5 });
+  }
+  private chord = [45, 52, 57, 60];
+  private run = 0;
+
+  private riser(len: number) { this.hiss("bandpass", 400, 6000, len, 0.22, { attack: len * 0.8, q: 1.2 }); }
+  /** The light changes, and the key with it. */
+  season() { this.riser(2.4); for (const [i, r] of [1, 1.5, 2].entries()) this.blip("triangle", 110 * r, 110 * r, 2.4, 0.07, (this.ctx?.currentTime ?? 0) + 2.2 + i * 0.06, this.room); }
+
+  /** A coin rings; taken one after another they go up the chord the music is on. */
+  coin(row: number) { const c = this.ctx; if (c) this.bell(pitch(this.chord[row % 4] + 36 + 12 * (Math.floor(row / 4) % 2)), c.currentTime, 0.28, 0.045, ((row % 4) - 1.5) * 0.25); }
+  land() { this.blip("sine", 110, 48, 0.14, 0.36); this.hiss("lowpass", 900, 200, 0.1, 0.22); }
+  denied() { this.blip("square", 92, 86, 0.16, 0.1); }
+  /** The board comes under the runner's feet, or is spent. */
+  board(on: boolean) {
+    if (on) { this.blip("sawtooth", 80, 320, 0.5, 0.12); this.hiss("bandpass", 500, 5000, 0.5, 0.2, { attack: 0.35, q: 2 }); for (const [i, n] of [69, 76, 81].entries()) if (this.ctx) this.bell(pitch(n), this.ctx.currentTime + 0.3 + i * 0.08, 0.7, 0.07, 0); }
+    else this.hiss("bandpass", 4000, 300, 0.6, 0.3, { q: 1.5 });
   }
   pass(pan: number, big: boolean) {
-    this.hiss("bandpass", 900, 170, 0.75, big ? 0.55 : 0.3, { attack: 0.09, pan, q: 0.8 });
-    if (big) for (const f of [277, 330, 415]) this.tone("sawtooth", f, f * 0.8, 0.6, 0.03);
+    this.hiss("bandpass", 900, 170, 0.75, big ? 0.5 : 0.28, { attack: 0.09, pan, q: 0.8 });
+    if (big) for (const f of [277, 330, 415]) this.blip("sawtooth", f, f * 0.8, 0.6, 0.028);
   }
-  stumble() { this.tone("square", 140, 50, 0.22, 0.3); this.hiss("lowpass", 2500, 300, 0.25, 0.5); for (const d of [0.3, 0.75]) this.tone("sawtooth", 98, 92, 0.35, 0.1, (this.ctx?.currentTime ?? 0) + d); }
-  blast() { this.tone("sine", 320, 24, 1.4, 1); this.hiss("lowpass", 6000, 120, 1.2, 0.9); this.tone("triangle", 880, 220, 0.9, 0.12); }
-  sectorUp() { for (const [i, r] of [1, 1.5, 2, 3].entries()) this.tone("triangle", 110 * r, 110 * r, 2.2, 0.12, (this.ctx?.currentTime ?? 0) + i * 0.07); this.hiss("bandpass", 300, 5000, 1.1, 0.35, { attack: 0.7 }); }
+  stumble() { this.blip("square", 140, 50, 0.22, 0.3); this.hiss("lowpass", 2500, 300, 0.25, 0.5); for (const d of [0.3, 0.75]) this.blip("sawtooth", 98, 92, 0.35, 0.1, (this.ctx?.currentTime ?? 0) + d); }
+  blast() { this.blip("sine", 320, 24, 1.4, 1); this.hiss("lowpass", 6000, 120, 1.2, 0.9); this.blip("triangle", 880, 220, 0.9, 0.12); }
   crash(empty: boolean) {
-    if (empty) { this.tone("sine", 300, 26, 1.8, 0.8); this.hiss("bandpass", 1200, 120, 1.7, 0.4); return; }
-    this.tone("sine", 130, 26, 1.1, 1); this.hiss("lowpass", 5000, 90, 1, 1); this.tone("sawtooth", 82, 40, 0.7, 0.35);
+    if (empty) { this.blip("sine", 300, 26, 1.8, 0.8); this.hiss("bandpass", 1200, 120, 1.7, 0.4); return; }
+    this.blip("sine", 130, 26, 1.1, 1); this.hiss("lowpass", 5000, 90, 1, 1); this.blip("sawtooth", 82, 40, 0.7, 0.35);
   }
 }

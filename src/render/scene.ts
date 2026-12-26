@@ -1,21 +1,28 @@
 import * as THREE from "three";
+import type { Music } from "../music/score";
 import { type Face, H, laneAt, laneU, MOD, RIGHT, rollTo, TRAIN_H, UP } from "../sim/frame";
 import { crossAt, near, type Obstacle } from "../sim/obstacle";
-import { CHARGE, type Runner } from "../sim/runner";
+import { BEAT, CHARGE, COIN, type Input, type Runner } from "../sim/runner";
 import { type Track, TURN_LEN, VIEW } from "../sim/track";
+import { City } from "./city";
 import type { Pose } from "./hero";
 import { Shadow, SKY } from "./lit";
-import { ease, flareAt, type Grade, hash, Pool, type World } from "./pool";
+import { TONES } from "./neon";
+import { ease, flareAt, hash, Pool } from "./pool";
 import { Post } from "./post";
-import { LITE } from "./quality";
-import { bend, bendRigid, LIGHTS, U } from "./shader";
-import { Tunnel } from "./worlds/tunnel";
+import { DENSITY, LITE } from "./quality";
+import { bend, bendRigid, GONE, LIGHTS, shown, U } from "./shader";
 
 const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
+const SPOT = 0.86; // the cosine of half a headlight's cone: outside it there is none of its light
 const FACE_Q = [0, 1, 2, 3].map((f) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (f * Math.PI) / 2));
 const Z = new THREE.Vector3(0, 0, 1);
+const SPIN = new THREE.Vector3(0.2, 1, 0).normalize();
+/** Which way the chevrons of a cue point for each key. */
+const TURNED = Object.fromEntries((["up", "left", "down", "right"] as Input[]).map((k, i) => [k, new THREE.Matrix4().makeRotationZ((i * Math.PI) / 2)])) as Record<Input, THREE.Matrix4>;
 
-export interface View { track: Track; runner: Runner; s: number; phase: number; menu: number; deadFor: number }
+/** `s` is how far the run is, `t` how long it has lasted by its own clock: the one the music is counted on. */
+export interface View { track: Track; runner: Runner; music: Music; s: number; t: number; phase: number; menu: number; deadFor: number }
 
 export class Stage {
   readonly gl: THREE.WebGLRenderer;
@@ -25,9 +32,7 @@ export class Stage {
   flash = 0;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(70, 1, 0.1, 1200);
-  private worlds: Partial<Record<Grade, World>> = {};
-  private world: World;
-  private shadow: Shadow | null = null;
+  private shadow = new Shadow();
   private roll = 0; // where the camera's up points, radians
   private rollTo = 0;
   private rollV = 0;
@@ -37,49 +42,42 @@ export class Stage {
   private quality = 1;
   private slow = 0;
   private fall = new THREE.Vector3();
+  /** For looking at her from anywhere: turn round her, tilt, distance, height of what is looked at. */
+  spy: number[] | null = null;
   private lift = new THREE.Vector3();
 
-  constructor(canvas: HTMLCanvasElement) {
-    this.gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-    this.gl.outputColorSpace = THREE.LinearSRGBColorSpace;
-    this.post = new Post(this.gl);
-    this.world = this.worlds.tunnel = new Tunnel();
-    this.scene.add(this.world.group);
-    this.setPalette(0, 1);
+  /** The city comes with four megabytes of pictures; nothing is shown before they are there. */
+  static async load(canvas: HTMLCanvasElement) {
+    const gl = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+    gl.outputColorSpace = THREE.LinearSRGBColorSpace;
+    return new Stage(gl, await City.load(gl));
+  }
+
+  private constructor(gl: THREE.WebGLRenderer, private world: City) {
+    this.gl = gl;
+    this.post = new Post(gl);
+    this.scene.add(world.group);
+    this.setLight(0, 1);
     this.resize();
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio, 1.75) * this.quality;
+    const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio, DENSITY) * this.quality;
     this.gl.setPixelRatio(1);
     this.gl.setSize(Math.round(w * dpr), Math.round(h * dpr), false);
     this.post.size(Math.round(w * dpr), Math.round(h * dpr));
     this.camera.aspect = w / h;
   }
 
-  /** Gives up sharpness before it gives up smoothness. */
-  private pace(dt: number) {
-    this.slow += ((dt > 1 / 45 ? 1 : 0) - this.slow) * 0.02;
+  /** Gives up sharpness before it gives up smoothness. `lag` is how long the last picture took, or 0 if it was held back on purpose. */
+  private pace(lag: number) {
+    if (!lag) return;
+    this.slow += ((lag > 1 / 45 ? 1 : 0) - this.slow) * 0.02;
     if (this.slow > 0.6 && this.quality > 0.7) { this.quality -= 0.12; this.slow = 0; this.resize(); } // never so far that pixels show
   }
 
-  /** A world is built when it is first asked for; until then the old one stays. */
-  async wear(grade: Grade) {
-    this.worlds[grade] ??= grade === "wind" ? new (await import("./worlds/wind")).Wind()
-      : grade === "city" ? await (await import("./worlds/city")).City.load(this.gl) : new Tunnel();
-    return () => this.change(grade);
-  }
-  private change(grade: Grade) {
-    this.scene.remove(this.world.group);
-    this.world = this.worlds[grade]!;
-    this.scene.add(this.world.group);
-    if (this.world.sun) this.shadow ??= new Shadow();
-    this.post.wear(grade);
-    this.quality = 1; this.slow = 0;
-    this.resize();
-  }
-
-  setPalette(i: number, k: number) { this.world.palette(i, k); }
+  /** The light of a place: `depth` counts kilometres, and towards the end of each the next light comes on. */
+  setLight(depth: number, k: number) { this.world.light(depth, k); }
 
   /** Called when gravity turns; by = quarters. */
   shift(by: -1 | 1 | 2, runner: Runner) {
@@ -89,6 +87,14 @@ export class Stage {
     U.uWave.value.set(runner.x, runner.y, 0, 0);
     this.pulse = by === 2 ? 1 : 0.7;
   }
+  /** The runner made a move: in time or not. */
+  beat(on: boolean) { this.world.disc.hit(on); if (on) this.pulse = Math.max(this.pulse, 0.16); else this.shake = Math.max(this.shake, 0.3); }
+  /** A note was picked up. */
+  took(tone: number) { this.world.disc.took(tone); this.bursts.push({ tone, age: 0 }); this.pulse = Math.max(this.pulse, 0.4); this.tone = tone; }
+  /** How hard it rains, 0 to 1. */
+  get rain() { return this.world.rainfall; }
+  private bursts: { tone: number; age: number }[] = [];
+  private tone = 2; // the colour of the last note taken
   wave(runner: Runner) { this.waveAge = 0; U.uWave.value.set(runner.x, runner.y, 0, 0); this.pulse = 1.6; }
 
   reset(runner: Runner) {
@@ -106,8 +112,8 @@ export class Stage {
     else this.lift.set(-n[0] * 14, -n[1] * 14, -14);
   }
 
-  render(v: View, dt: number, time: number) {
-    this.pace(dt);
+  render(v: View, dt: number, time: number, lag = 0) {
+    this.pace(lag);
     const { runner, s } = v;
     U.uS.value = s;
     U.uTime.value = time;
@@ -126,24 +132,23 @@ export class Stage {
     this.waveAge += dt;
     U.uWave.value.w = this.waveAge * 85;
     U.uWavePower.value = Math.max(0, 1 - this.waveAge / 1.5);
-    U.uStreak.value = 0.25 + (runner.dead ? 0 : 1.5);
 
     U.uHalo.value = this.world.halo;
     this.skyRoll += (this.roll - this.skyRoll) * ease(1.3, dt);
     SKY.uSky.value.setFromMatrix4(new THREE.Matrix4().makeRotationZ(-this.skyRoll));
-    if (this.world.sun) SKY.uSun.value.copy(this.world.sun).normalize().applyAxisAngle(Z, this.skyRoll);
+    SKY.uSun.value.copy(this.world.sun).normalize().applyAxisAngle(Z, this.skyRoll);
 
     this.decks(v.track, s);
     this.obstacles(v, time);
-    this.shards(v.track, s, time);
-    this.world.scenery(s, time, dt, this.skyRoll);
+    this.notes(v, dt);
+    this.world.disc.update(v.music, v.t, dt, U.uFog.value);
+    this.world.scenery(s, time);
     this.lights(v, time);
     const pools = Object.values(this.pools);
     for (const p of pools) p.flush();
-    if (this.world.sun) this.shadow!.render(this.gl, this.scene, pools, this.hero, this.world.group.children.filter((o) => o.userData.air));
+    this.shadow.render(this.gl, this.scene, pools, this.hero, this.world.group.children.filter((o) => o.userData.air));
 
-    if (this.world.sun) this.sun.copy(this.camera.position).addScaledVector(SKY.uSun.value, 500);
-    const sun = this.sun.clone().project(this.camera);
+    const sun = this.p.copy(this.camera.position).addScaledVector(SKY.uSun.value, 500).project(this.camera);
     if (sun.z > 1) sun.set(-9, -9, 0); // behind the camera
     this.pulse *= Math.exp(-dt * 3.2);
     this.flash *= Math.exp(-dt * 2.4);
@@ -155,13 +160,12 @@ export class Stage {
     f.red.value += ((runner.dead ? 0.9 : runner.hunted > 0 ? 0.45 + 0.2 * Math.sin(time * 9) : 0) - f.red.value) * ease(6, dt);
     f.dim.value += ((runner.dead ? 0.6 : 0) - f.dim.value) * ease(3, dt);
     this.post.glow.value.copy(U.uGlow.value);
-    this.post.expo.value = this.world.expo ?? 1;
+    this.post.expo.value = this.world.expo;
     this.post.rush.value += ((runner.dead ? 0 : 1 - calm * 0.7) - this.post.rush.value) * ease(5, dt);
     this.post.render(this.scene, this.camera, new THREE.Vector2(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5));
   }
   private get pools() { return this.world.pools; }
   private get hero() { return this.world.hero; }
-  private sun = new THREE.Vector3();
 
   private placeCamera(v: View, dt: number, time: number) {
     const { runner } = v, r = RIGHT[runner.face], n = UP[runner.face];
@@ -192,18 +196,21 @@ export class Stage {
     look.y += corner.y * 0.4;
     cam.lookAt(look);
     cam.fov = 66 + tall * 20 + this.pulse * 9 + Math.min(10, v.s / 700) * (1 - v.menu);
+    if (this.spy) {
+      const [yaw, pitch, far, high] = this.spy, c = new THREE.Vector3(runner.x + n[0] * high, runner.y + n[1] * high, 0).add(this.fall);
+      cam.position.copy(c).addScaledVector(right, Math.sin(yaw) * Math.cos(pitch) * far).addScaledVector(up, Math.sin(pitch) * far).addScaledVector(Z, Math.cos(yaw) * Math.cos(pitch) * far);
+      cam.up.copy(up); cam.lookAt(c); cam.fov = 30;
+    }
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
-    this.sun.copy(bend(new THREE.Vector3(0, 0, -210)));
-    U.uLightDir.value.copy(this.sun).sub(cam.position).normalize();
   }
 
   private placeHero(v: View, dt: number, time: number) {
-    const { runner } = v, root = this.hero.root, n = UP[runner.face];
+    const { runner } = v, hero = this.hero, root = hero.figure, n = UP[runner.face], across = RIGHT[runner.face];
     // upright on the screen at all times: it is the world that turns
     const turning = Math.abs(this.rollTo - this.roll) > 0.5;
     const pose: Pose = runner.dead ? "fall" : runner.slide > 0 ? "slide" : runner.grounded ? "run" : turning ? "turn" : "air";
-    const lean = (laneU(runner.lane) - runner.u) * -0.075;
+    const lean = (laneU(runner.lane) - runner.u) * -0.075 * (1 + 1.3 * hero.ride);
     if (runner.dead) {
       this.lift.x -= n[0] * 16 * dt; this.lift.y -= n[1] * 16 * dt;
       this.fall.addScaledVector(this.lift, dt * 0.55);
@@ -214,15 +221,23 @@ export class Stage {
     const off = new THREE.Vector3(0, -mid, 0).applyQuaternion(q);
     root.position.set(runner.x + n[0] * mid, runner.y + n[1] * mid, 0).add(off).add(this.fall);
     root.quaternion.copy(q);
-    root.scale.setScalar(1.08);
-    this.hero.animate(dt, pose, 17 + v.s * 0.0008, runner.charge >= CHARGE, time);
+    root.scale.setScalar(1.05);
+    const since = (i: number) => Math.max(0, v.t - v.music.last[i]), board = runner.charge >= CHARGE && !runner.dead;
+    hero.update({
+      dt, time, pose, step: v.t / BEAT, board, dead: runner.dead, up: this.up.set(-Math.sin(this.roll), Math.cos(this.roll), 0),
+      glow: v.music.levels.map((l, i) => (l ? 0.3 + 0.2 * l + 1.3 * Math.exp(-since(i) * 5) : 0)), kick: Math.exp(-since(6) * 6),
+    });
+    this.world.trail.update(v.s, runner.x + n[0] * hero.hover, runner.y + n[1] * hero.hover, across[0], across[1], board && hero.ride > 0.7);
     U.uFeet.value.set(runner.x, runner.y, 0).add(this.fall);
     U.uUp.value.set(n[0], n[1], 0);
   }
 
   private m = new THREE.Matrix4();
+  private up = new THREE.Vector3();
   private p = new THREE.Vector3();
   private one = new THREE.Vector3(1, 1, 1);
+  private size = new THREE.Vector3();
+  private q = new THREE.Quaternion();
   /** A place on a face: u across, h above it, z towards the viewer. */
   private on(face: Face, u: number, h: number, z: number) {
     const r = RIGHT[face], n = UP[face];
@@ -267,25 +282,29 @@ export class Stage {
   /** Cars from the nose back; m puts the nose at the origin looking along +z. Returns the first car as drawn. */
   private consist(m: THREE.Matrix4, cars: number, seed: number, lit: "head" | "tail" | "off"): THREE.Matrix4 {
     const step = new THREE.Matrix4().makeTranslation(0, 0, -15), at = m.clone();
+    const front = -m.elements[14], seen = shown(front); // its lights come on as the train itself comes out of the air
     let first = m;
     for (let i = 0; i < cars; i++) {
-      const car = bendRigid(at, -7);
-      if (i === 0) first = car;
-      this.pools.car.add(car, hash(seed + i), lit === "off" ? 0.25 : 1);
+      const far = -at.elements[14];
+      if (far < GONE[1] || i === 0) {
+        const car = bendRigid(at, -7);
+        if (i === 0) first = car;
+        this.pools.car.add(car, hash(seed + i), lit === "off" ? 0.25 : 1, 1, far);
+      }
       at.multiply(step);
     }
     m = first;
     if (lit === "tail") {
-      this.pools.tail.add(m, hash(seed));
-      for (const x of [-0.95, 0.95]) flareAt(this.pools.flare, m, x, 0.95, 0.15, 1.4, 1, 0.8);
+      this.pools.tail.add(m, hash(seed), 1, 1, front);
+      for (const x of [-0.95, 0.95]) flareAt(this.pools.flare, m, x, 0.95, 0.15, 1.4, 1, 0.8 * seen);
       return m;
     }
-    this.pools.nose.add(m, hash(seed), lit === "head" ? 1 : 0.06);
+    this.pools.nose.add(m, hash(seed), lit === "head" ? 1 : 0.06, 1, front);
     if (lit === "off") return m;
-    for (const x of [-0.92, 0.92]) flareAt(this.pools.flare, m, x, 0.97, 0.2, 3.6, 0, 1.1);
-    for (const x of [-0.76, 0.76]) flareAt(this.pools.flare, m, x, 2.94, 0.15, 0.9, 1, 0.9);
+    for (const x of [-0.92, 0.92]) flareAt(this.pools.flare, m, x, 0.97, 0.2, 3.6, 0, 1.1 * seen);
+    for (const x of [-0.76, 0.76]) flareAt(this.pools.flare, m, x, 2.94, 0.15, 0.9, 1, 0.9 * seen);
     const b = m.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.95, 0.1));
-    this.pools.beam.add(b, 0, 1);
+    this.pools.beam.add(b, 0, seen);
     return m;
   }
 
@@ -311,7 +330,7 @@ export class Stage {
           if (o.rate > 0) head(drawn);
           break;
         }
-        case "low": this.pools.low.add(m, hash(seed)); flareAt(this.pools.flare, bendRigid(m), 0, 1, 0.1, 2.2, 1, 0.35); break;
+        case "low": this.pools.low.add(m, hash(seed)); flareAt(this.pools.flare, bendRigid(m), 0, 1, 0.1, 2.2, 1, 0.35 * shown(-z)); break;
         case "high": this.pools.high.add(m, hash(seed)); break;
         case "ramp": this.pools.ramp.add(m, hash(seed), 0.8 + 0.5 * Math.sin(time * 6)); break;
       }
@@ -346,13 +365,53 @@ export class Stage {
     }
   }
 
-  private shards(track: Track, s: number, time: number) {
-    const q = new THREE.Quaternion(), m = new THREE.Matrix4(), axis = new THREE.Vector3(0.2, 1, 0).normalize();
-    for (const c of track.coins) {
-      if (c.taken || c.s < s - 1.5 || c.s > s + 190) continue;
-      q.setFromAxisAngle(axis, time * 3 + c.s * 0.35);
-      m.compose(this.p.set(c.x, c.y, s - c.s), q, this.one);
-      this.pools.shard.add(m, 0, 0.8);
+  private notes(v: View, dt: number) {
+    const { track, s, runner } = v, glow = this.pools.glow, m = this.m, kick = Math.exp(-Math.max(0, v.t - v.music.last[6]) * 6);
+    const light = (x: number, y: number, z: number, size: number, tone: number, power: number, ring = 0) => {
+      bend(this.p.set(x, y, z));
+      glow.add(m.makeScale(size, size, size).setPosition(this.p), tone, power, ring);
+    };
+    // small things are not there all at once either: they grow out of a point over the first metres they are seen for
+    const grown = (z: number, from: number) => { const k = Math.min(1, (z + from) / 45); return k * k * (3 - 2 * k); };
+    for (const c of track.notes) {
+      const z = s - c.s;
+      if (c.taken || z > 2 || z < -240) continue;
+      if (c.tone === COIN) {
+        if (z > -190) { const k = grown(z, 190); this.pools.coin.add(m.compose(this.p.set(c.x, c.y, z), this.q.setFromAxisAngle(SPIN, v.t * 3 + c.s * 0.35), this.size.setScalar(k)), 0, 0.8); }
+        continue;
+      }
+      const k = grown(z, 240);
+      m.makeRotationZ(c.s * 0.7 + v.t * 0.5).scale(this.size.setScalar(k)).setPosition(c.x, c.y, z);
+      this.pools[`note${c.tone}`].add(m, 0, (0.7 + 0.9 * kick) * k);
+      light(c.x, c.y, z, 4.4, c.tone, (0.22 + 0.3 * kick) * k);
+    }
+    if (track.mode === "beat") { // the beats lie across the way as lines, and each move hangs over the place it is to be made at
+      for (const b of track.beats) {
+        const z = s - b.s;
+        if (z < 1.5 && z > -150) this.pools.line.add(this.on(0, 0, 0, z), 0, (b.half ? 0.14 : 0.6 + 0.4 * kick) * grown(z, 150));
+      }
+      let next = true;
+      for (const a of track.actions) {
+        const z = s - a.s;
+        if (z > 0.6 || z < -170) continue;
+        const kind = a.input === "up" ? 0 : a.input === "down" ? 1 : 2, tone = [2, 3, 1][kind];
+        this.on(a.face, laneU(a.lane), 1.25, z);
+        const { x, y } = this.p, k = grown(z, 170);
+        this.pools[`cue${kind}`].add(this.m.multiply(TURNED[a.input]).scale(this.size.setScalar(k)), 0, (next ? 1.25 + 0.8 * kick : 0.55) * k);
+        light(x, y, z, next ? 5 : 3.4, tone, (next ? 0.3 + 0.3 * kick : 0.14) * k);
+        next = false;
+      }
+    }
+    const n = UP[runner.face], x = runner.x + n[0] * 0.9, y = runner.y + n[1] * 0.9, ride = this.hero.ride;
+    if (ride > 0.5 && !runner.dead) { // what drives the board
+      light(runner.x + n[0] * 0.17, runner.y + n[1] * 0.17, 0.5, 1.7, this.tone, 0.5 * ride);
+      light(runner.x + n[0] * 0.17, runner.y + n[1] * 0.17, 0.5, 0.6, 6, 0.5 * ride);
+    }
+    this.bursts = this.bursts.filter((b) => (b.age += dt) < 0.6);
+    for (const b of this.bursts) {
+      const k = 1 - b.age / 0.6;
+      light(x, y, 0.2, 1.6 + b.age * 16, b.tone, k * k * 1.5, -1);
+      light(x, y, 0.2, 5 * k + 1, b.tone, k * 0.8);
     }
   }
 
@@ -366,11 +425,19 @@ export class Stage {
       const k = Math.min(1, runner.hunted) * (5 + 2 * Math.sin(time * 14));
       list.push({ p: new THREE.Vector3(runner.x + n[0] * 3, runner.y + n[1] * 3, 14), d: null, reach: 60, c: [k, k * 0.08, k * 0.04], near: 0 });
     }
+    if (this.hero.ride > 0.3) { // the board lights what it flies over
+      const c = TONES[this.tone], k = 2.4 * this.hero.ride;
+      list.push({ p: new THREE.Vector3(runner.x + n[0] * 0.3, runner.y + n[1] * 0.3, 0.35), d: null, reach: 7, c: [c.r * k, c.g * k, c.b * k], near: 0 });
+    }
     list.push(...this.lamps.slice(0, LAMPS - list.length));
+    U.uLCount.value = Math.min(list.length, LIGHTS);
     for (let i = 0; i < LIGHTS; i++) {
       const l = list[i];
       if (!l) { U.uLPos.value[i].w = 0; continue; }
       U.uLPos.value[i].set(l.p.x, l.p.y, l.p.z, l.reach);
+      // a headlight lights a cone: the ball round that is much smaller than the one round the lamp
+      const r = l.d ? (l.reach / (2 * SPOT)) * 1.01 : l.reach;
+      U.uLBall.value[i].set(l.p.x + (l.d ? l.d.x * r : 0), l.p.y + (l.d ? l.d.y * r : 0), l.p.z + (l.d ? l.d.z * r : 0), r * r);
       U.uLDir.value[i].set(l.d?.x ?? 0, l.d?.y ?? 0, l.d?.z ?? 0, l.d ? 1 : 0);
       U.uLCol.value[i].set(...l.c);
     }

@@ -1,10 +1,16 @@
-import { type Face, H, LANE, laneAt, MOD, mulberry, overlaps, type Rect, RIGHT, speedAt, TRAIN_H, turn, UP } from "./frame";
+import { DT, type Face, H, LANE, laneAt, laneU, MOD, mulberry, overlaps, type Rect, RIGHT, speedAt, TRAIN_H, turn, UP } from "./frame";
 import * as Ob from "./obstacle";
 import type { Obstacle } from "./obstacle";
-import { AIR, type Coin, type Ground, type Input, Runner } from "./runner";
+import { AIR, BEAT, COIN, type Ground, HALF_BEAT, type Input, type Note, Runner, TONES } from "./runner";
+
+/**
+ * What a run is about. `notes`: notes lie on the way and build the music. `coins`: rows of coins
+ * show the way. `beat`: one deck, few trains and three moves, each asked for on a beat of the music.
+ */
+export type Mode = "notes" | "coins" | "beat";
 
 interface Sample { s: number; face: Face; rect: Rect; x: number; y: number }
-export interface Action { s: number; input: Input; face: Face; lane: number; hint?: Hint }
+export interface Action { s: number; t: number; input: Input; face: Face; lane: number; hint?: Hint }
 export type Hint = "lane" | "jump" | "slide" | "side" | "flip";
 type Move = "siding" | "run" | "lane" | "jump" | "slide" | "hop" | "side" | "flip" | "ramp";
 
@@ -26,13 +32,16 @@ const SLACK = 0.13; // seconds a player may be early or late
 /**
  * An endless track. A ghost runs first and leaves a path that is known to be
  * passable; decks, trains and barriers are then put wherever they do not touch
- * that path. The shards lie on it, so they also show the way.
+ * that path. The ghost makes its moves on the beat, so the way itself keeps
+ * time, and now and then leaves a note on it.
  */
 export class Track implements Ground {
   obstacles: Obstacle[] = [];
-  coins: Coin[] = [];
+  notes: Note[] = [];
   actions: Action[] = [];
   turns: Turn[] = [];
+  /** Where the runner is on each beat of the music and half-way between two, for whoever draws them. */
+  beats: { s: number; half: boolean }[] = [];
   /** Where the way leaves a blocked deck for a lone track, for tests. */
   sidings: { face: Face; from: number; until: number }[] = [];
   /** Deck modules by face: a bit for every track that is there. */
@@ -50,13 +59,16 @@ export class Track implements Ground {
   private runs = [0, 1, 2, 3].map((f) => ({ on: f === 0, left: f === 0 ? 20 : 4 + f * 6, age: 0, mask: f === 0 ? 7 : 0 }));
   private nextTurn = Infinity;
   private script: Move[] = ["run", "run", "lane", "run", "jump", "run", "slide", "run", "side", "run", "flip", "run", "lane", "siding"];
-  private last: Move = "run";
   private coinRun = { on: true, left: 10, at: 0 };
+  private last: Move = "run";
+  /** When the next note is due, in beats; how long the way has run straight; a note waiting for the way to run straight on. */
+  private noteRun = { next: 5, steady: 0, held: null as { at: Sample; left: number } | null, count: 0, last: -1 };
   private wishes: { s: number; face: Face; lane: number; until?: number }[] = [];
   private spans: { face: Face; from: number; to: number; full: boolean }[] = [];
 
-  constructor(readonly seed: number) {
+  constructor(readonly seed: number, readonly mode: Mode = "notes") {
     this.rng = mulberry(seed);
+    if (mode === "beat") this.script = ["run", "jump", "slide", "lane", "lane", "jump", "lane", "slide"];
     this.ghost = new Runner({ hasTrack: () => true, around: (s) => this.around(s) }, true);
     this.advance(18);
     this.extend(0);
@@ -80,7 +92,7 @@ export class Track implements Ground {
     }
     return this.nearby;
   }
-  coinsAround() { return this.coins; }
+  notesAround() { return this.notes; }
 
   /** Builds the track ahead and forgets what is behind. */
   extend(s: number) {
@@ -90,11 +102,12 @@ export class Track implements Ground {
     if (this.obstacles[0]?.m < s - 120) {
       this.obstacles = this.obstacles.filter((o) => o.m + o.len > s - 60 || Ob.near(o, s) + o.len > s - 40);
     }
-    if (this.coins[0]?.s < s - 30) this.coins = this.coins.filter((c) => c.s > s - 15 && !c.taken);
+    if (this.notes[0]?.s < s - 30) this.notes = this.notes.filter((c) => c.s > s - 15 && !c.taken);
     if (this.turns[0]?.s < s - TURN_LEN - 200) this.turns.shift();
     this.exits = this.exits.filter((e) => e[e.length - 1].s > s - 30);
     if (this.path[0].s < s - 60) this.path = this.path.filter((p) => p.s > s - 30);
     if (this.actions[0]?.s < s - 60) this.actions = this.actions.filter((a) => a.s > s - 30);
+    if (this.beats[0]?.s < s - 60) this.beats = this.beats.filter((b) => b.s > s - 30);
   }
 
   // --- the path ---
@@ -105,32 +118,48 @@ export class Track implements Ground {
     return items[0][0];
   }
 
-  private advance(metres: number) {
-    const g = this.ghost, end = g.s + metres;
-    while (g.s < end) {
-      g.step();
-      const n = UP[g.face];
-      this.path.push({ s: g.s, face: g.face, rect: g.rect(), x: g.x + n[0] * 0.9, y: g.y + n[1] * 0.9 });
-      this.dropCoin();
-      if (g.grounded || g.h < 6) {
-        const v = speedAt(g.s);
-        for (let k = Math.floor((g.s - 0.2 * v) / MOD); k <= Math.floor((g.s + 0.14 * v) / MOD); k++) {
-          if (k >= 0) this.need[g.face][this.grow(k)] |= (1 << laneAt(g.u - 1)) | (1 << laneAt(g.u + 1));
-        }
+  /** One step of the ghost. */
+  private walk() {
+    const g = this.ghost;
+    g.step();
+    const n = UP[g.face];
+    this.path.push({ s: g.s, face: g.face, rect: g.rect(), x: g.x + n[0] * 0.9, y: g.y + n[1] * 0.9 });
+    if (this.mode === "coins") this.dropCoin();
+    else if (this.mode === "notes") this.dropNote();
+    else {
+      const line = Math.floor(g.t / HALF_BEAT);
+      if (line !== Math.floor((g.t - DT) / HALF_BEAT)) this.beats.push({ s: g.s, half: line % 2 > 0 });
+    }
+    if (g.grounded || g.h < 6) {
+      const v = speedAt(g.s);
+      for (let k = Math.floor((g.s - 0.2 * v) / MOD); k <= Math.floor((g.s + 0.14 * v) / MOD); k++) {
+        if (k >= 0) this.need[g.face][this.grow(k)] |= (1 << laneAt(g.u - 1)) | (1 << laneAt(g.u + 1));
       }
     }
+  }
+
+  private advance(metres: number) {
+    const g = this.ghost, end = g.s + metres;
+    while (g.s < end) this.walk();
+    g.events.length = 0;
+  }
+
+  /** Runs on to the next line of the beat, so that the move after it is made in time. */
+  private sync(unit = HALF_BEAT) {
+    const g = this.ghost, line = Math.ceil((g.t - DT) / unit) * unit;
+    while (g.t < line - 1e-9) this.walk();
     g.events.length = 0;
   }
 
   private press(input: Input, hint?: Hint) {
-    this.actions.push({ s: this.ghost.s, input, face: this.ghost.face, lane: this.ghost.lane, hint });
+    this.actions.push({ s: this.ghost.s, t: this.ghost.t, input, face: this.ghost.face, lane: this.ghost.lane, hint });
     this.ghost.press(input);
   }
 
   private settle() { while (!this.ghost.grounded) this.advance(1); }
 
   private plan() {
-    const g = this.ghost, s = g.s, v = speedAt(s), hard = Math.min(1, s / 8000);
+    const g = this.ghost, s = g.s, v = speedAt(s), hard = Math.min(1, s / 8000), beat = this.mode === "beat";
     const hint = this.script.length > 0;
     let move = this.script.shift();
     if (hint && !this.script.length) this.nextTurn = s + 150;
@@ -144,12 +173,13 @@ export class Track implements Ground {
     const turning = this.turning(s + v) || this.turning(s);
     if (!move) {
       const w = (m: Move, n: number): [Move, number] => [m, this.last === m && m !== "lane" ? n * 0.3 : n];
-      move = this.pick([
+      move = beat ? this.pick([w("lane", 3), w("jump", 2), w("slide", 1.7)]) : this.pick([
         w("run", turning ? 2 : 1.6 - hard), w("lane", 3), w("jump", 1.7), w("slide", 1.4),
         w("hop", turning ? 0 : 1), w("side", turning ? 0 : 1.8 + hard), w("flip", turning ? 0 : 1.3 + hard), w("siding", turning || s + 150 > this.nextTurn ? 0 : 2.4), w("ramp", turning ? 0 : 1),
       ]);
     }
     this.last = move;
+    const at = g.t;
     switch (move) {
       case "run": this.advance(v * 0.6); break;
       case "lane": {
@@ -161,7 +191,7 @@ export class Track implements Ground {
       }
       case "jump":
       case "slide": {
-        const lanes = hint || this.rng() < 0.3 ? [0, 1, 2] : [g.lane];
+        const lanes = hint || beat || this.rng() < 0.3 ? [0, 1, 2] : [g.lane];
         const make = move === "jump" ? Ob.low : Ob.high;
         for (const l of lanes) this.obstacles.push(make(s + v * (move === "jump" ? AIR / 2 : 0.3), g.face, l));
         this.press(move === "jump" ? "up" : "down", hint ? move : undefined);
@@ -169,9 +199,20 @@ export class Track implements Ground {
         break;
       }
       case "hop": {
-        const reach = v * AIR, mods = Math.max(1, Math.floor((reach - 5) / MOD));
-        const from = Math.ceil((s + (reach - mods * MOD) / 2 + 1) / MOD);
-        this.advance(Math.max(0.1, from * MOD - (reach - mods * MOD) / 2 - s));
+        // the gap is cut where a jump made on the beat clears it with room to spare at both ends
+        const reach = v * AIR, room = 2.5;
+        let mods = Math.max(1, Math.floor((reach - 5) / MOD)), from = 0;
+        for (let wait = 0; ; wait++) {
+          from = Math.ceil((g.s + room) / MOD);
+          if (g.s + reach - (from + mods) * MOD >= room) break;
+          if (wait === 7 && mods > 1) { mods--; wait = 0; continue; }
+          if (wait === 7) { // no beat fits: the jump is made where the gap asks for it
+            from = Math.ceil((g.s + (reach - mods * MOD) / 2 + 1) / MOD);
+            this.advance(Math.max(0.1, from * MOD - (reach - mods * MOD) / 2 - g.s));
+            break;
+          }
+          this.advance(1); this.sync();
+        }
         for (let k = from; k < from + mods; k++) this.need[g.face][this.grow(k)] |= HOLE;
         this.press("up");
         this.advance(reach);
@@ -180,7 +221,7 @@ export class Track implements Ground {
       case "side": {
         const by = g.lane === 0 ? -1 : g.lane === 2 ? 1 : this.rng() < 0.5 ? 1 : -1;
         const key: Input = by > 0 ? "right" : "left";
-        while (g.lane !== 1 + by) { this.press(key); this.advance(v * 0.32); }
+        while (g.lane !== 1 + by) { this.press(key); this.advance(v * 0.32); this.sync(); }
         this.leave(g.face);
         this.press(key, hint ? "side" : undefined);
         this.advance(v * 0.4);
@@ -190,7 +231,7 @@ export class Track implements Ground {
         // the whole deck is blocked; a lone track beside it lets the runner by, then ends
         const by = g.lane === 0 ? -1 : g.lane === 2 ? 1 : this.rng() < 0.5 ? 1 : -1;
         const there: Input = by > 0 ? "right" : "left", back: Input = by > 0 ? "left" : "right";
-        while (g.lane !== 1 + by) { this.press(there); this.advance(v * 0.32); }
+        while (g.lane !== 1 + by) { this.press(there); this.advance(v * 0.32); this.sync(); }
         const main = g.face, from = g.s;
         this.press(there);
         this.advance(v * 0.42);
@@ -198,12 +239,14 @@ export class Track implements Ground {
         const side = g.face;
         this.advance(v * 0.35 + 14 + this.rng() * 20);
         if (!this.script.length && this.rng() < 0.5) {
+          this.sync();
           this.obstacles.push(Ob.low(g.s + (v * AIR) / 2, side, g.lane));
           this.press("up");
           this.advance(v * 0.66);
           this.settle();
           this.advance(v * 0.35);
         }
+        this.sync();
         const until = g.s;
         this.press(back);
         this.advance(v * 0.4);
@@ -217,6 +260,7 @@ export class Track implements Ground {
         this.leave(g.face);
         this.press("up", hint ? "flip" : undefined);
         this.advance(v * 0.22);
+        this.sync();
         this.press("up");
         this.advance(v * 0.6);
         break;
@@ -228,7 +272,18 @@ export class Track implements Ground {
       }
     }
     this.settle();
-    this.advance(v * (hint ? 1.1 : 0.72 - 0.3 * hard + this.rng() * 0.4));
+    if (beat) {
+      // every move is asked for on a line of the music: four beats apart while it is being learnt, then two, one, and for steps aside half a beat
+      const ease = Math.min(1, s / 2600);
+      let gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0, 0.6 - 2 * ease)], [2, 1.3 - 0.5 * ease], [1, 2.2 * ease], [0.5, move === "lane" ? Math.max(0, ease - 0.35) * 1.6 : 0]]);
+      if (move === "jump") gap = Math.max(2, gap); // a jump comes down on the next beat: whoever left the ground late is still in the air then
+      while (g.t < at + gap * BEAT - 1e-9) this.walk();
+      g.events.length = 0;
+      return this.sync(gap < 1 ? HALF_BEAT : BEAT);
+    }
+    this.advance(v * (hint ? 1.1 : 0.45 - 0.15 * hard + this.rng() * 0.35));
+    // the next move falls on a beat, later more and more often between two
+    this.sync(hint || this.rng() > hard * 0.8 ? BEAT : HALF_BEAT);
   }
 
   /** Whether s lies in a turn, or so close before it that other decks have ended. */
@@ -240,12 +295,37 @@ export class Track implements Ground {
   }
   private broken: { face: Face; k: number }[] = [];
 
+  /** Coins lie in rows along the way, jumps and all: whoever follows them is not hit. */
   private dropCoin() {
     const c = this.coinRun, p = this.path[this.path.length - 1];
     if (p.s < c.at || p.s < 30) return;
     c.at = p.s + 2.6;
     if (--c.left <= 0) { c.on = !c.on; c.left = c.on ? 8 + this.rng() * 14 : 5 + this.rng() * 12; }
-    if (c.on) this.coins.push({ s: p.s, x: p.x, y: p.y, taken: false });
+    if (c.on) this.notes.push({ s: p.s, x: p.x, y: p.y, tone: COIN, taken: false });
+  }
+
+  /**
+   * A note is left where the way crosses a beat and runs straight on for a third of a second before
+   * and after: there it is met however the moves around it were timed.
+   */
+  private dropNote() {
+    const g = this.ghost, c = this.noteRun, STRAIGHT = 40;
+    const steady = g.grounded && g.slide <= 0 && Math.abs(g.u - laneU(g.lane)) < 1e-3;
+    c.steady = steady ? c.steady + 1 : 0;
+    if (c.held) {
+      if (!steady) c.held = null;
+      else if (--c.held.left <= 0) {
+        // the first notes come one of each tone, after that never the same twice running
+        let tone = c.count < TONES ? c.count : Math.floor(this.rng() * TONES);
+        if (tone === c.last) tone = (tone + 1 + Math.floor(this.rng() * (TONES - 1))) % TONES;
+        this.notes.push({ s: c.held.at.s, x: c.held.at.x, y: c.held.at.y, tone, taken: false });
+        c.next = Math.floor(g.t / BEAT) + (c.count < TONES ? 6 : 8 + Math.floor(this.rng() * 6));
+        c.count++; c.last = tone; c.held = null;
+      }
+      return;
+    }
+    const beat = Math.floor(g.t / BEAT);
+    if (beat >= c.next && c.steady > STRAIGHT && beat !== Math.floor((g.t - DT) / BEAT)) c.held = { at: this.path[this.path.length - 1], left: STRAIGHT };
   }
 
   // --- the decks ---
@@ -289,7 +369,7 @@ export class Track implements Ground {
         else if (span(f, true) || (turning && run.on)) run.mask = 7;
         let mask = this.need[f][k] & 7;
         if (run.on) mask |= run.mask | ahead(f, lead);
-        this.deck[f][k] = this.need[f][k] & HOLE ? 0 : mask === 5 ? 7 : mask;
+        this.deck[f][k] = this.mode === "beat" ? (f === 0 ? 7 : 0) : this.need[f][k] & HOLE ? 0 : mask === 5 ? 7 : mask;
       }
       // barriers were set across the whole face before its width was known
       this.obstacles = this.obstacles.filter((o) => o.kind === "cross" || Math.floor(o.m / MOD) !== k || this.deck[o.face][k] & (1 << o.lane));
@@ -379,7 +459,8 @@ export class Track implements Ground {
       for (const w of this.wishes) if (due(w)) this.block(w.s, w.face, w.lane, w.until);
       this.wishes = this.wishes.filter((w) => !due(w));
       if (s < 60) continue;
-      const tries = s < 330 ? 2 : (5 + 5 * hard) * (this.turning(s) ? 0.5 : 1);
+      // in a run by the beat the trains are few: what there is to do is asked for, not sprung
+      const tries = this.mode === "beat" ? (s > 330 && this.rng() < 0.1 + 0.1 * hard ? 1 : 0) : s < 330 ? 2 : (5 + 5 * hard) * (this.turning(s) ? 0.5 : 1);
       for (let i = 0; i < tries; i++) this.offer(this.random(s + this.rng() * 8, hard));
     }
   }
@@ -399,10 +480,10 @@ export class Track implements Ground {
   }
 
   private random(s: number, hard: number): Obstacle {
-    const here = this.path[this.index(s)].face;
-    const face = this.rng() < 0.45 ? here : turn(here, 1 + Math.floor(this.rng() * 3));
+    const here = this.path[this.index(s)].face, beat = this.mode === "beat";
+    const face = beat || this.rng() < 0.45 ? here : turn(here, 1 + Math.floor(this.rng() * 3));
     const lane = Math.floor(this.rng() * 3), cars = 1 + Math.floor(this.rng() * 4);
-    const kind = this.pick<string>([["come", 9], ["go", 4], ["stand", 0.8], ["low", 0.5], ["high", 0.4], ["cross", s < 500 || this.turning(s) || this.turning(s + 12) ? 0 : 0.3 + 0.25 * hard]]);
+    const kind = this.pick<string>([["come", 9], ["go", 4], ["stand", 0.8], ["low", beat ? 0 : 0.5], ["high", beat ? 0 : 0.4], ["cross", beat || s < 500 || this.turning(s) || this.turning(s + 12) ? 0 : 0.3 + 0.25 * hard]]);
     switch (kind) {
       case "come": return Ob.train(s, face, lane, cars, 0.3 + this.rng() * 0.45);
       case "go": return Ob.train(s, face, lane, cars, -0.15 - this.rng() * 0.3);

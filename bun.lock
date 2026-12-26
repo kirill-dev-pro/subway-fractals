@@ -5,9 +5,7 @@
     "": {
       "name": "subway-fractals",
       "dependencies": {
-        "@fontsource-variable/geologica": "^6.0.0",
         "@fontsource-variable/sofia-sans-condensed": "^6.0.0",
-        "@fontsource/kurale": "^6.0.0",
         "three": "^0.188.0",
       },
       "devDependencies": {
@@ -22,11 +20,7 @@
   "packages": {
     "@dimforge/rapier3d-compat": ["@dimforge/rapier3d-compat@0.21.0", "", {}, "sha512-tCl1HPGwOhn5aCQbgqWbOH+Nx/5fnr3IPAnzQuR7zIhC/raqi2yxC6LhvZqjdI2El5hQgY5RDAwDrAjAi2FdPA=="],
 
-    "@fontsource-variable/geologica": ["@fontsource-variable/geologica@6.0.0", "", {}, "sha512-8h3RTU9pvOnfbD7yWXjL1NDbHEx6H2i7bywB58zkA4bZ9QAgGYxKk/SamL27IxFWjrAVAQkCtc0ZuIreN8OEuQ=="],
-
     "@fontsource-variable/sofia-sans-condensed": ["@fontsource-variable/sofia-sans-condensed@6.0.0", "", {}, "sha512-Q540qMC9zW8z2uP8bioOFHBL6H0qz44T1cMfSzossX6IMy9E+na+mMvVCVcFD6YxlGT9fRJL64gcznRjeMYF9w=="],
-
-    "@fontsource/kurale": ["@fontsource/kurale@6.0.0", "", {}, "sha512-5UsQdZiEI0/p9nMy6Mde7Xk1F474fgjcL5f2UJgfC2cQI4wbUBgbUtDeKHbGSwxCVktHvKnGKLdvd6Lig5lzKg=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.164.0", "", {}, "sha512-1JjEcP70HexWwqyVcprAljkmeuPuX455ayiUrqnbXEt3NeN/N0+qxCkln3Gywccyd625TfmrqY3nwoLyKO6r6g=="],
 

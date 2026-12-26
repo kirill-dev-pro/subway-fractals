@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { mulberry } from "../../sim/frame";
-import { ACCENT, CHASE, FACADE, far, Geo, GLASS, HOLE, LAMP, type Mat, type P3, round, STRIP } from "../geo";
-import type { Kit } from "../pool";
+import { mulberry } from "../sim/frame";
+import { ACCENT, CHASE, FACADE, far, Geo, GLASS, HOLE, LAMP, type Mat, type P3, round, STRIP } from "./geo";
+import type { Kit } from "./pool";
 
 /** Photographed surfaces, in the order they are packed (public/city). */
 const CONCRETE = 0, PALE = 1, BALLAST = 2, RUST = 3, STEEL = 4, TAR = 5, CLOTH = 6, WORN = 7, BRICK = 8, SLATE = 9, UMBER = 10, OFFICE = 11;
@@ -14,7 +14,7 @@ const concrete = of(CONCRETE, 1.25), pale = of(PALE, 1.05), stones = of(BALLAST,
   yellow = of(WORN, 1.5, 0.95, 0.08), orange = of(WORN, 1.7, 0.42, 0.06), white = of(WORN, 1.5, 1.5, 1.5), signal = of(WORN, 1.3, 0.08, 0.05), glass = of(STEEL, 0.03, 0.035, 0.04), lampInk = of(PALE), green = of(WORN, 0.25, 0.42, 0.34);
 const L = 6, LOW = -2.4;
 
-function pipe(g: Geo, a: P3, b: P3, r: number, m: Mat, n = 8) {
+export function pipe(g: Geo, a: P3, b: P3, r: number, m: Mat, n = 8) {
   const d = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize(), u = new THREE.Vector3(Math.abs(d.y) > 0.9 ? 1 : 0, Math.abs(d.y) > 0.9 ? 0 : 1, 0).cross(d).normalize(), v = d.clone().cross(u);
   const at = (p: P3, q: number): P3 => [p[0] + (u.x * Math.cos(q) + v.x * Math.sin(q)) * r, p[1] + (u.y * Math.cos(q) + v.y * Math.sin(q)) * r, p[2] + (u.z * Math.cos(q) + v.z * Math.sin(q)) * r];
   for (let i = 0; i < n; i++) { const p = (i / n) * 6.2832, q = ((i + 1) / n) * 6.2832; g.quad(at(a, p), at(a, q), at(b, q), at(b, p), m); }
@@ -25,14 +25,15 @@ function strip() {
   // a bed of broken stone between two kerbs
   const bed: [number, number][] = [[-2, 0], [-1.72, 0.02], [-1.42, 0.13], [1.42, 0.13], [1.72, 0.02], [2, 0]];
   for (let i = 0; i + 1 < bed.length; i++) { const [a, y] = bed[i], [b, z] = bed[i + 1], kerb = i === 0 || i === 4; g.with(kerb ? pale : stones).quad([a, y, 0], [b, z, 0], [b, z, -L], [a, y, -L], kerb ? M.wall : M.stones); }
-  const plainer = far() > 0; // from afar: no loose stones, no clips, and the sleepers are painted on the bed
+  // a little way off: no loose stones and no clips; from afar the sleepers too are only painted on the bed
+  const near = far() === 0, plainer = far() > 1;
   if (plainer) g.with(of(BED, 1.02, 1, 0.98)).quad([-1.28, 0.2, 0], [1.28, 0.2, 0], [1.28, 0.2, -L], [-1.28, 0.2, -L], M.stones).with(stones).quad([-1.42, 0.13, 0], [-1.28, 0.2, 0], [-1.28, 0.2, -L], [-1.42, 0.13, -L], M.stones).quad([1.28, 0.2, 0], [1.42, 0.13, 0], [1.42, 0.13, -L], [1.28, 0.2, -L], M.stones);
-  if (!plainer) for (let i = 0; i < 46; i++) { const x = (r() - 0.5) * 3, z = -r() * L; if (Math.abs(Math.abs(x) - 0.85) > 0.13) g.with(of(BALLAST, 0.8 + r() * 0.5)).ball([x, 0.13, z], 0.045 + r() * 0.05, M.stones, 0, [1.2, 0.7, 1]); }
+  if (near) for (let i = 0; i < 46; i++) { const x = (r() - 0.5) * 3, z = -r() * L; if (Math.abs(Math.abs(x) - 0.85) > 0.13) g.with(of(BALLAST, 0.8 + r() * 0.5)).ball([x, 0.13, z], 0.045 + r() * 0.05, M.stones, 0, [1.2, 0.7, 1]); }
   for (let i = 0; i < 9; i++) { // concrete sleepers, waisted in the middle
     const z = -0.333 - i * 0.6667;
     if (plainer) break;
     g.with(pale).loft([{ z: z + 0.13, pts: [[-1.28, 0.1], [1.28, 0.1], [1.26, 0.21], [0.55, 0.2], [0.3, 0.17], [-0.3, 0.17], [-0.55, 0.2], [-1.26, 0.21]] }, { z: z - 0.13, pts: [[-1.28, 0.1], [1.28, 0.1], [1.26, 0.21], [0.55, 0.2], [0.3, 0.17], [-0.3, 0.17], [-0.55, 0.2], [-1.26, 0.21]] }], M.wall);
-    for (const x of [-0.85, 0.85]) for (const s of [-1, 1]) g.with(rust).box(x + s * 0.13 - 0.04, x + s * 0.13 + 0.04, 0.2, 0.245, z - 0.055, z + 0.055, M.rust);
+    if (near) for (const x of [-0.85, 0.85]) for (const s of [-1, 1]) g.with(rust).box(x + s * 0.13 - 0.04, x + s * 0.13 + 0.04, 0.2, 0.245, z - 0.055, z + 0.055, M.rust);
   }
   for (const x of [-0.85, 0.85]) {
     g.with(rust).box(x - 0.085, x + 0.085, 0.2, 0.222, -L, 0, M.rust).box(x - 0.014, x + 0.014, 0.22, 0.33, -L, 0, M.rust).box(x - 0.038, x + 0.038, 0.32, 0.352, -L, 0, M.rust);
@@ -134,16 +135,6 @@ function portal() {
   for (const x of [-1, 0, 1]) for (const s of [-1, 1]) { g.with(lampInk).ball([x * w, h + 0.1, s * (w + 0.35)], 0.13, [1, 1, CHASE], 1, [1, 0.8, 1]); }
   return g.build();
 }
-function shard() { // a brass token for the turnstile
-  const g = new Geo(), n = 28, brass = of(STEEL, 2.6, 1.75, 0.6), r = 0.33, z = 0.035, p = (i: number, d: number, k: number): P3 => [Math.cos((i / n) * 6.2832) * d, Math.sin((i / n) * 6.2832) * d, k];
-  g.with(brass);
-  for (let i = 0; i < n; i++) for (const s of [1, -1]) {
-    const q = (a: P3, b: P3, c: P3, d: P3) => (s > 0 ? g.quad(a, b, c, d, M.bright) : g.quad(d, c, b, a, M.bright));
-    q(p(i, r * 0.8, s * z), p(i, r, s * z), p(i + 1, r, s * z), p(i + 1, r * 0.8, s * z)); q(p(i, 0.11, s * z * 0.5), p(i, r * 0.8, s * z * 0.5), p(i + 1, r * 0.8, s * z * 0.5), p(i + 1, 0.11, s * z * 0.5)); q(p(i, r * 0.8, s * z * 0.5), p(i, r * 0.8, s * z), p(i + 1, r * 0.8, s * z), p(i + 1, r * 0.8, s * z * 0.5));
-    if (s > 0) g.quad(p(i, r, -z), p(i + 1, r, -z), p(i + 1, r, z), p(i, r, z), M.bright).quad(p(i + 1, 0.11, -z), p(i, 0.11, -z), p(i, 0.11, z), p(i + 1, 0.11, z), M.bright);
-  }
-  return g.build();
-}
 
 const shell = (d: number, l = 0) => round(-1.5 + d, 1.5 - d, 0.62 + d * 0.3, 3.4 - d - l, 0.42, 6);
 function side(g: Geo, s: number, o: number, y0: number, y1: number, z0: number, z1: number, m: Mat) {
@@ -188,9 +179,21 @@ function lampDisc(g: Geo, x: number, y: number, z: number, r: number, m: Mat) {
 function nose() { const g = new Geo(); cab(g, 0.06); for (const x of [-1.05, 1.05]) lampDisc(g, x, 1.06, 0.1, 0.13, [1, 1, LAMP]); for (const x of [-0.74, 0.74]) lampDisc(g, x, 1.06, 0.1, 0.09, [1, 1, LAMP]); display(g, "8A3", -0.36, 3.02, 0.1, 0.036); return g.build(); }
 function tail() { const g = new Geo(); cab(g, 0.06); for (const x of [-1.05, 1.05]) lampDisc(g, x, 1.06, 0.1, 0.12, [1, 1, ACCENT]); return g.build(); }
 
+/** A brass token for the turnstile: rows of them show the way. */
+export function coin() {
+  const g = new Geo(), n = 28, brass = of(STEEL, 2.6, 1.75, 0.6), r = 0.33, z = 0.035, p = (i: number, d: number, k: number): P3 => [Math.cos((i / n) * 6.2832) * d, Math.sin((i / n) * 6.2832) * d, k];
+  g.with(brass);
+  for (let i = 0; i < n; i++) for (const s of [1, -1]) {
+    const q = (a: P3, b: P3, c: P3, d: P3) => (s > 0 ? g.quad(a, b, c, d, M.bright) : g.quad(d, c, b, a, M.bright));
+    q(p(i, r * 0.8, s * z), p(i, r, s * z), p(i + 1, r, s * z), p(i + 1, r * 0.8, s * z)); q(p(i, 0.11, s * z * 0.5), p(i, r * 0.8, s * z * 0.5), p(i + 1, r * 0.8, s * z * 0.5), p(i + 1, 0.11, s * z * 0.5)); q(p(i, r * 0.8, s * z * 0.5), p(i, r * 0.8, s * z), p(i + 1, r * 0.8, s * z), p(i + 1, r * 0.8, s * z * 0.5));
+    if (s > 0) g.quad(p(i, r, -z), p(i + 1, r, -z), p(i + 1, r, z), p(i, r, z), M.bright).quad(p(i + 1, 0.11, -z), p(i, 0.11, -z), p(i, 0.11, z), p(i + 1, 0.11, z), M.bright);
+  }
+  return g.build();
+}
+
 export const CITY_KIT: Kit = {
   car, nose, tail, strip, rim: () => rim(false), rimLamp: () => rim(true), joint0: () => joint(0), joint1: () => joint(1), joint2: () => joint(2),
-  stripEnd, rimEndR: () => rimEnd(1), rimEndL: () => rimEnd(-1), stripBrink, rimBrink, low, high, ramp, portal, shard,
+  stripEnd, rimEndR: () => rimEnd(1), rimEndL: () => rimEnd(-1), stripBrink, rimBrink, low, high, ramp, portal,
 };
 
 /** A block of floors: walls with windows, a ledge and a flat roof. Sizes are multiples of three metres. */

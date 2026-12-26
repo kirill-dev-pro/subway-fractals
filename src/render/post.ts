@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import type { Grade } from "./pool";
 import { LITE } from "./quality";
 import { UNPACK } from "./shader";
 
@@ -10,55 +9,10 @@ const DEPTH = /* glsl */ `uniform sampler2D depth; uniform vec2 px;
 float far(vec2 uv) { float z = texture2D(depth, uv).r * 2.0 - 1.0; return 240.0 / (1200.1 - z * 1199.9); }`; // near 0.1, far 1200
 const HASH = /* glsl */ `float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }`;
 
-/** A brush: every dab takes the calmest of its four corners, so edges stay and grain goes. */
-const BRUSH = /* glsl */ `varying vec2 vUv; uniform sampler2D t; ${DEPTH}
-  #define SIDE ${LITE ? 2 : 3} // a small screen gets the dab from four looks a corner, each between two pixels
-  void main() {
-    vec2 r = px * mix(0.75, 1.7, smoothstep(9.0, 70.0, far(vUv))) * ${LITE ? "1.5" : "1.0"};
-    vec3 best = vec3(0.0); float calm = 1e9;
-    for (int q = 0; q < 4; q++) {
-      vec2 d = vec2(q == 0 || q == 3 ? 1.0 : -1.0, q < 2 ? 1.0 : -1.0);
-      vec3 m = vec3(0.0), m2 = vec3(0.0);
-      for (int i = 0; i < SIDE * SIDE; i++) {
-        vec3 c = min(texture2D(t, vUv + d * r * (vec2(float(i % SIDE), float(i / SIDE)) + ${LITE ? "0.33" : "0.0"})).rgb, 6.0);
-        m += c; m2 += c * c;
-      }
-      m /= float(SIDE * SIDE); m2 = abs(m2 / float(SIDE * SIDE) - m * m);
-      float v = dot(m2, vec3(1.0)) / (0.02 + dot(m, m));
-      if (v < calm) { calm = v; best = m; }
-    }
-    gl_FragColor = vec4(best, 1.0);
-  }`;
-
-const FINAL_WIND = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays; uniform float time, pulse, red, flash, dim; uniform vec3 glow;
-  ${DEPTH} ${HASH}
-  float grain(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.0), f.x), f.y); }
-  void main() {
-    vec2 c = vUv - 0.5; float r2 = dot(c, c);
-    vec2 uv = vUv - c * pulse * (0.3 * r2 + 0.025 * sin(length(c) * 40.0 - time * 30.0));
-    vec3 col = texture2D(t, uv).rgb;
-    // a pencil line where one thing ends in front of another
-    float d = far(uv), w = 1.15;
-    float e = abs(far(uv + vec2(px.x * w, 0.0)) + far(uv - vec2(px.x * w, 0.0)) - 2.0 * d) + abs(far(uv + vec2(0.0, px.y * w)) + far(uv - vec2(0.0, px.y * w)) - 2.0 * d);
-    float line = smoothstep(0.012, 0.06, e / d) * (1.0 - smoothstep(18.0, 75.0, d));
-    col = mix(col, col * vec3(0.34, 0.27, 0.3), line * 0.62);
-    col += texture2D(bloom, uv).rgb * 0.13 + texture2D(rays, uv).rgb * 0.22;
-    col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(1.35, 0.62, 0.5), red * (0.3 + 1.2 * r2));
-    col *= 1.0 - 0.32 * r2;
-    col *= 1.0 - dim * 0.45;
-    col += (glow * 0.5 + 0.35) * flash;
-    vec3 over = max(col - 0.72, 0.0);
-    col = min(col, 0.72) + 0.28 * (1.0 - exp(-over / 0.28));
-    col = pow(col, vec3(1.0 / 2.2));
-    vec2 p = gl_FragCoord.xy;
-    col *= 0.985 + 0.03 * (0.6 * grain(p * 0.35) + 0.4 * grain(p * 0.11)); // paper
-    gl_FragColor = vec4(col, 1.0);
-  }`;
-
 /** How much of the sky a corner sees; at half size. */
 const CORNERS = /* glsl */ `varying vec2 vUv; ${DEPTH} uniform vec2 lens;
   #define LOOKS ${LITE ? 7 : 12}
+  const vec2 SPIRAL[LOOKS] = vec2[LOOKS](${Array.from({ length: LITE ? 7 : 12 }, (_, i) => `vec2(${Math.cos(i * 2.4).toFixed(6)}, ${Math.sin(i * 2.4).toFixed(6)})`).join(", ")});
   vec3 at(vec2 uv) { float d = far(uv); return vec3((uv * 2.0 - 1.0) * lens * d, -d); }
   void main() {
     vec3 p = at(vUv);
@@ -66,17 +20,18 @@ const CORNERS = /* glsl */ `varying vec2 vUv; ${DEPTH} uniform vec2 lens;
     vec3 a = at(vUv + vec2(px.x, 0.0)) - p, a2 = p - at(vUv - vec2(px.x, 0.0)), b = at(vUv + vec2(0.0, px.y)) - p, b2 = p - at(vUv - vec2(0.0, px.y));
     vec3 n = normalize(cross(abs(a.z) < abs(a2.z) ? a : a2, abs(b.z) < abs(b2.z) ? b : b2));
     float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832, sum = 0.0;
-    float reach = 1.1 + 0.02 * -p.z;
-    for (int i = 0; i < LOOKS; i++) {
-      float r = (float(i) + 0.5) / float(LOOKS), k = float(i) * 2.4 + turn;
-      vec3 v = at(vUv + vec2(cos(k), sin(k)) * r * reach * 0.5 / lens / -p.z) - p;
+    float reach = 1.1 + 0.02 * -p.z; vec2 t = vec2(cos(turn), sin(turn));
+    for (int i = 0; i < LOOKS; i++) { // the looks go round in a spiral, turned by a chance angle for every pixel
+      float r = (float(i) + 0.5) / float(LOOKS); vec2 e = SPIRAL[i];
+      vec3 v = at(vUv + vec2(e.x * t.x - e.y * t.y, e.y * t.x + e.x * t.y) * r * reach * 0.5 / lens / -p.z) - p;
       float l = length(v);
       sum += max(0.0, dot(v / l, n) - 0.08) * smoothstep(reach * 1.6, reach * 0.4, l);
     }
     gl_FragColor = vec4(vec3(clamp(1.0 - 1.9 * sum / float(LOOKS), 0.0, 1.0)), 1.0);
   }`;
 
-const FINAL_CITY = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays, ao; uniform float time, pulse, red, flash, dim, rush, expo; uniform vec3 glow;
+/** The lens, the shutter, the film and its print. */
+const FINAL = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays, ao; uniform float time, pulse, red, flash, dim, rush, expo; uniform vec3 glow;
   ${DEPTH} ${HASH} ${UNPACK}
   #define RUN ${LITE ? 4 : 7}
   vec3 film(vec3 v) { // AgX, after Troy Sobotka
@@ -93,10 +48,12 @@ const FINAL_CITY = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, ray
     float seed = hash(gl_FragCoord.xy + fract(time) * 61.0);
     // the shutter is open for a moment: the sides of the frame run
     vec3 col = vec3(0.0); vec2 run = c * smoothstep(0.02, 0.4, r2) * (0.026 * rush + pulse * 0.05);
-    for (int i = 0; i < RUN; i++) col += min(unpack(texture2D(t, uv - run * ((float(i) + seed) / float(RUN))).rgb), 30.0);
+    // as many looks along the way as it takes for them to lie two pixels apart: in the middle of the frame, where little runs, one or two
+    int looks = clamp(int(length(run / px) * 0.5) + 1, 1, RUN);
+    for (int i = 0; i < looks; i++) col += min(unpack(texture2D(t, uv - run * ((float(i) + seed) / float(looks))).rgb), 30.0);
     float shade = 0.0; // corners are in shade; the grain of that is smoothed over four looks
     for (int k = 0; k < 4; k++) shade += texture2D(ao, uv - run * 0.5 + px * 2.0 * vec2(float(k % 2) * 2.0 - 1.0, float(k / 2) * 2.0 - 1.0)).r * 0.25;
-    col *= shade / float(RUN);
+    col *= shade / float(looks);
     col += texture2D(bloom, uv).rgb * 0.1 + texture2D(rays, uv).rgb * 0.12;
     col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(1.5, 0.3, 0.2), red * (0.3 + 1.4 * r2));
     col *= 1.0 - 0.75 * r2;
@@ -152,44 +109,40 @@ const SMOOTH = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform vec2 p
     gl_FragColor = vec4(col, 1.0);
   }`;
 
-/** Bloom, light shafts from the far end, tone curve, grain. */
+/** Bloom, light shafts from the sun, shade in the corners, film, smoothing, grain. */
 export class Post {
   private scene: THREE.WebGLRenderTarget;
   private mips: THREE.WebGLRenderTarget[] = [];
   private rays: THREE.WebGLRenderTarget[] = [];
+  private ao = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private print = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
   private quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
   private stage = new THREE.Scene();
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private down: THREE.ShaderMaterial;
   private up: THREE.ShaderMaterial;
   private shaft: THREE.ShaderMaterial;
-  final: THREE.ShaderMaterial;
-  private finals: Record<Grade, THREE.ShaderMaterial>;
-  private brush: THREE.ShaderMaterial;
   private corners: THREE.ShaderMaterial;
   private smooth: THREE.ShaderMaterial;
-  private extra: Partial<Record<"dab" | "ao" | "print", THREE.WebGLRenderTarget>> = {};
+  readonly final: THREE.ShaderMaterial;
 
-  private w = 1;
-  private h = 1;
-  private depth = { value: null as THREE.Texture | null };
   private px = { value: new THREE.Vector2() };
   readonly rush = { value: 0 };
   readonly expo = { value: 1 };
   readonly glow = { value: new THREE.Color(1, 1, 1) };
 
   constructor(private gl: THREE.WebGLRenderer) {
-    const rt = (opts: THREE.RenderTargetOptions = {}) =>
-      new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, ...opts });
-    this.scene = rt({ depthBuffer: true, samples: SAMPLES });
+    const rt = () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+    const depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
+    this.scene = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: true, samples: SAMPLES, depthTexture });
     for (let i = 0; i < LEVELS; i++) this.mips.push(rt());
     this.rays = [rt(), rt()];
     const pass = (uniforms: Record<string, THREE.IUniform>, fragmentShader: string, extra = {}) =>
       new THREE.ShaderMaterial({ uniforms, vertexShader: QUAD, fragmentShader, depthTest: false, depthWrite: false, ...extra });
-    this.down = pass({ t: { value: null }, px: { value: new THREE.Vector2() }, first: { value: 0 }, packed: { value: 0 } }, /* glsl */ `
-      varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float first, packed; ${UNPACK}
+    this.down = pass({ t: { value: null }, px: { value: new THREE.Vector2() }, first: { value: 0 } }, /* glsl */ `
+      varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float first; ${UNPACK}
       vec3 s(float x, float y) { vec3 c = texture2D(t, vUv + vec2(x, y) * px).rgb;
-        if (first * packed > 0.5) c = unpack(c);
+        if (first > 0.5) c = unpack(c); // the scene squeezes its light, see PACK
         c = min(c, 12.0);
         if (first > 0.5) { float l = max(c.r, max(c.g, c.b)); c *= smoothstep(0.35, 1.3, l); } return c; }
       void main() {
@@ -216,68 +169,22 @@ export class Post {
         if (masked > 0.5) c = glow * dot(c, glow) / dot(glow, glow);
         gl_FragColor = vec4(c, 1.0);
       }`);
-    const film = {
-
-      t: { value: null }, bloom: { value: null }, rays: { value: null }, time: { value: 0 },
-      pulse: { value: 0 }, red: { value: 0 }, flash: { value: 0 }, dim: { value: 0 }, glow: this.glow,
-    };
-    const deep = { depth: this.depth, px: this.px };
-    this.brush = pass({ t: { value: null }, ...deep }, BRUSH);
+    const deep = { depth: { value: depthTexture }, px: this.px }, time = { value: 0 };
     this.corners = pass({ ...deep, lens: { value: new THREE.Vector2(1, 1) } }, CORNERS);
-    this.smooth = pass({ t: { value: null }, px: this.px, time: film.time }, SMOOTH);
-    this.finals = {
-      wind: pass({ ...film, ...deep }, FINAL_WIND),
-      city: pass({ ...film, ...deep, ao: { value: null }, rush: this.rush, expo: this.expo }, FINAL_CITY),
-      tunnel: pass(film, /* glsl */ `
-      varying vec2 vUv; uniform sampler2D t, bloom, rays; uniform float time, pulse, red, flash, dim; uniform vec3 glow;
-      float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-      vec3 tone(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
-      void main() {
-        vec2 c = vUv - 0.5; float r2 = dot(c, c);
-        vec2 uv = vUv - c * pulse * (0.35 * r2 + 0.03 * sin(length(c) * 40.0 - time * 30.0));
-        float ab = 0.005 * r2 + pulse * 0.01;
-        vec3 col = vec3(texture2D(t, uv + c * ab).r, texture2D(t, uv).g, texture2D(t, uv - c * ab).b);
-        col += texture2D(bloom, uv).rgb * 0.27;
-        col += texture2D(rays, uv).rgb * 0.75;
-        col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(1.6, 0.16, 0.08), red * (0.35 + 1.6 * r2));
-        col *= 1.0 - 1.15 * r2 * (1.0 - 0.5 * flash);
-        col *= 1.0 - dim * 0.72;
-        col += (glow * 1.6 + 0.4) * flash;
-        col = tone(col * 1.25);
-        col = pow(col, vec3(1.0 / 2.2));
-        col += (hash(gl_FragCoord.xy + fract(time) * 61.0) - 0.5) * 0.035;
-        gl_FragColor = vec4(col, 1.0);
-      }`),
-    };
-    this.final = this.finals.tunnel;
+    this.smooth = pass({ t: { value: this.print.texture }, px: this.px, time }, SMOOTH);
+    this.final = pass({
+      ...deep, t: { value: null }, bloom: { value: null }, rays: { value: null }, ao: { value: this.ao.texture }, time,
+      pulse: { value: 0 }, red: { value: 0 }, flash: { value: 0 }, dim: { value: 0 }, glow: this.glow, rush: this.rush, expo: this.expo,
+    }, FINAL);
     this.quad.frustumCulled = false;
     this.stage.add(this.quad);
   }
 
-  /** The other looks need to know how far things are, and one more picture to work on. */
-  wear(grade: Grade) {
-
-    this.final = this.finals[grade];
-    this.scene.dispose();
-    this.scene.depthTexture?.dispose();
-    for (const r of Object.values(this.extra)) r.dispose();
-    this.extra = {};
-    const depthTexture = grade === "tunnel" ? null : new THREE.DepthTexture(this.w, this.h, THREE.UnsignedIntType);
-    this.scene = new THREE.WebGLRenderTarget(this.w, this.h, { type: THREE.HalfFloatType, depthBuffer: true, samples: SAMPLES, depthTexture });
-    this.depth.value = depthTexture;
-    if (grade === "wind") this.extra.dab = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
-    if (grade === "city") this.extra.ao = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
-    if (grade === "city") this.extra.print = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
-    this.down.uniforms.packed.value = grade === "city" ? 1 : 0; // the city squeezes its light, see PACK
-  }
-
   size(w: number, h: number) {
-    this.w = w; this.h = h;
     this.scene.setSize(w, h);
     this.px.value.set(1 / w, 1 / h);
-    this.extra.dab?.setSize(w, h);
-    this.extra.ao?.setSize(w >> 1, h >> 1);
-    this.extra.print?.setSize(w, h);
+    this.ao.setSize(w >> 1, h >> 1);
+    this.print.setSize(w, h);
     this.mips.forEach((m, i) => m.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1))));
     for (const r of this.rays) r.setSize(Math.max(2, w >> 2), Math.max(2, h >> 2));
     this.shaft.uniforms.aspect.value = w / h;
@@ -295,18 +202,10 @@ export class Post {
     gl.setRenderTarget(this.scene);
     gl.render(scene, camera);
     gl.autoClear = false;
+    const tall = Math.tan((camera.fov * Math.PI) / 360);
+    this.corners.uniforms.lens.value.set(tall * camera.aspect, tall);
+    this.draw(this.corners, this.ao);
     let from = this.scene;
-    if (this.extra.dab) {
-      this.brush.uniforms.t.value = from.texture;
-      this.draw(this.brush, (from = this.extra.dab));
-    }
-    if (this.extra.ao) {
-      const tall = Math.tan((camera.fov * Math.PI) / 360);
-      this.corners.uniforms.lens.value.set(tall * camera.aspect, tall);
-      this.draw(this.corners, this.extra.ao);
-      this.final.uniforms.ao.value = this.extra.ao.texture;
-    }
-    const picture = from.texture;
     this.mips.forEach((m, i) => {
       this.down.uniforms.t.value = from.texture;
       this.down.uniforms.px.value.set(1 / from.width, 1 / from.height);
@@ -331,12 +230,10 @@ export class Post {
       this.draw(this.up, this.mips[i - 1]);
     }
     const f = this.final.uniforms;
-    f.t.value = picture;
+    f.t.value = this.scene.texture;
     f.bloom.value = this.mips[0].texture;
     f.rays.value = this.rays[1].texture;
-    if (!this.extra.print) return this.draw(this.final, null);
-    this.draw(this.final, this.extra.print);
-    this.smooth.uniforms.t.value = this.extra.print.texture;
+    this.draw(this.final, this.print);
     this.draw(this.smooth, null);
   }
 }

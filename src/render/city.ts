@@ -1,19 +1,21 @@
 import * as THREE from "three";
-import { mulberry } from "../../sim/frame";
-import { ACCENT, STRIP } from "../geo";
-import { Hero, type Outfit } from "../hero";
-import { LIT, SKY, VERT_LIT } from "../lit";
-import { LITE } from "../quality";
-import { flareAt, hash, mod, parts, PERIOD, Pool, type World } from "../pool";
-import { beam, behind, bendRigid, DOME_VERT, flare, LIGHTS, PACK, stains, U } from "../shader";
-import { BALLAST, BED, CITY_KIT, CLOTH, flyover, M, of, PALE, tower, WORN } from "./city-geo";
-import { cone } from "./tunnel";
+import { mulberry } from "../sim/frame";
+import { BALLAST, BED, CITY_KIT, coin, flyover, PALE, tower } from "./city-geo";
+import { FIGURE, Hero } from "./hero";
+import { LIT, SKY, VERT_LIT } from "./lit";
+import { cue, Disc, glow, line, note, TONES, Trail } from "./neon";
+import { flareAt, hash, mod, parts, PERIOD, Pool, type Pools } from "./pool";
+import { coarse } from "./geo";
+import { LITE } from "./quality";
+import { beam, behind, bendRigid, cone, DOME_VERT, flare, GONE, PACK, shown, stains, U } from "./shader";
 
 interface Light {
   /** Where the sun is on the picture of the sky (0..1 round, radians up), and where it lights from (degrees right, degrees up). */
   at: [number, number]; from: [number, number];
   sun: [number, number, number]; sky: number; fog: number; night: number; wet: number; expo: number; haze: [number, number, number]; accent: string;
 }
+/** How much of a kilometre its light takes to turn into the next one. */
+const CHANGE = 0.35;
 /** Morning, sunset, rain, night. */
 const LIGHT: Light[] = [
   { at: [0.635, 0.24], from: [30, 27], sun: [9.5, 7.8, 5.6], sky: 1.2, fog: 1 / 620, night: 0, wet: 0.12, expo: 1.12, haze: [0.42, 0.6, 0.88], accent: "#ff6a1f" },
@@ -25,7 +27,8 @@ const LIGHT: Light[] = [
 const C = {
   uCol: { value: null as THREE.DataArrayTexture | null }, uNrm: { value: null as THREE.DataArrayTexture | null },
   uSkyA: { value: null as THREE.Texture | null }, uSkyB: { value: null as THREE.Texture | null }, uSkyMix: { value: 1 },
-  uAtA: { value: new THREE.Vector4() }, uAtB: { value: new THREE.Vector4() }, uSkyGain: { value: 1 }, uHaze: { value: new THREE.Color() }, uWet: { value: 0 },
+  uAtA: { value: new THREE.Vector4() }, uAtB: { value: new THREE.Vector4() }, uSkyGain: { value: 1 }, uHaze: { value: new THREE.Color() }, uWet: { value: 0 }, uRain: { value: 0 },
+  uAround: { value: null as THREE.Texture | null }, uAir: { value: null as THREE.Texture | null },
 };
 
 const DOME = /* glsl */ `
@@ -37,18 +40,74 @@ vec3 plate(sampler2D t, vec4 at, vec3 q, float lod) { // a photograph of the sky
   c = pow(c, vec3(2.2)); float l = max(c.r, max(c.g, c.b));
   return c * (1.0 + 3.0 * pow(l, 5.0)); // give the brightest parts back what the picture clipped
 }
-vec3 dome(vec3 d, float lod) {
-  vec3 q = uSky * d, c = plate(uSkyA, uAtA, q, lod);
+vec3 above(vec3 q, float lod) { // asked in the sky's own frame
+  vec3 c = plate(uSkyA, uAtA, q, lod);
   if (uSkyMix < 0.999) c = mix(plate(uSkyB, uAtB, q, lod), c, uSkyMix); // the sky before this one is looked up only while it fades
   c *= uSkyGain;
   return mix(c, uHaze * 0.42, smoothstep(0.05, -0.35, q.y)); // streets below
+}
+vec3 dome(vec3 d, float lod) { return above(uSky * d, lod); }`;
+
+/**
+ * How much light the whole sky sends to a surface that faces a given way, and what colour the air
+ * far off has in a given direction. Both are the sky blurred until little is left of it, and both
+ * were once worked out from the photograph for every point of every surface. They depend on the
+ * direction alone: so they are gathered into two small cubes whenever the sky changes, and a
+ * surface only looks its answer up.
+ */
+const GATHER = (air: boolean) => /* glsl */ `precision highp float; varying vec3 vD; uniform mat3 uSky; ${DOME}
+void main() {
+  vec3 q = normalize(vD);
+  gl_FragColor = vec4(${air ? "above(q, 6.0)" : LITE ? "above(normalize(q + vec3(0.0, 0.36, 0.0)), 8.0)" : "above(q, 8.0) * 0.55 + above(normalize(q + vec3(0.0, 0.8, 0.0)), 7.0) * 0.45"}, 1.0);
+}`;
+class Gathered {
+  private scene = new THREE.Scene();
+  private box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
+  private sides = [false, true].map((air) => {
+    const target = new THREE.WebGLCubeRenderTarget(air ? 64 : 32, { type: THREE.HalfFloatType, depthBuffer: false });
+    const material = new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthTest: false, depthWrite: false, uniforms: { ...C, uSky: { value: new THREE.Matrix3() } }, fragmentShader: GATHER(air),
+      vertexShader: /* glsl */ `varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    });
+    return { material, camera: new THREE.CubeCamera(0.1, 10, target), texture: target.texture };
+  });
+  private was: number[] = [];
+  constructor() {
+    this.box.frustumCulled = false;
+    this.scene.add(this.box);
+    C.uAround.value = this.sides[0].texture; C.uAir.value = this.sides[1].texture;
+  }
+  /** Gathers again if the sky is not the one it was gathered from. */
+  update(gl: THREE.WebGLRenderer) {
+    const h = C.uHaze.value, a = C.uAtA.value, b = C.uAtB.value;
+    const now = [C.uSkyA.value?.id ?? -1, C.uSkyB.value?.id ?? -1, C.uSkyMix.value, C.uSkyGain.value, h.r, h.g, h.b, a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w];
+    if (this.was.length && now.every((v, i) => Math.abs(v - this.was[i]) < 4e-4)) return; // less than the eye can tell
+    this.was = now;
+    for (const s of this.sides) {
+      if (LITE && s === this.sides[1]) continue; // a small screen takes the air for one colour
+      this.box.material = s.material;
+      s.camera.update(gl, this.scene);
+    }
+  }
+}
+/** The sky as it is seen: the sun in it, and far below the ground with its blocks and streets. */
+const HEAVENS = /* glsl */ `
+vec3 heavens(vec3 d) {
+  vec3 q = uSky * d, c = dome(d, 0.0); float a = max(0.0, dot(d, uSun));
+  if (q.y < -0.04) { // the ground far below: blocks and streets, at night their lights
+    vec2 g = q.xz / -q.y * 7.0, id = floor(g), f = abs(fract(g) - 0.5); float w = max(fwidth(g.x), fwidth(g.y)), near = smoothstep(0.35, 0.05, w);
+    float road = smoothstep(0.38 - w, 0.42 + w, max(f.x, f.y)); vec2 s = floor(g * 9.0); vec2 e = fract(g * 9.0) - 0.5;
+    c *= mix(1.0, mix(0.55 + 0.5 * hash(id) + 0.25 * hash(floor(g * 3.0)), 0.75, road), near * 0.8 * smoothstep(-0.05, -0.4, q.y));
+    float spot = smoothstep(0.25, 0.05, length(e)) * step(0.72 - 0.4 * road, hash(s)); c = mix(c, c * 0.45 + mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.9, 0.75), hash(s + 3.0)) * mix(0.06, spot * (0.25 + 0.5 * road), near) * 0.8, uNight * smoothstep(-0.04, -0.2, q.y));
+  }
+  return c + uSunCol * (4.0 * smoothstep(0.99985, 0.99996, a) + 0.05 * pow(a, 90.0));
 }`;
 
 const PHOTO = /* glsl */ `
 precision highp sampler2DArray;
 ${LIT} ${PACK}
-uniform sampler2DArray uCol, uNrm; uniform sampler2D uTex; uniform float uWet;
-${DOME}
+uniform sampler2DArray uCol, uNrm; uniform sampler2D uTex; uniform float uWet; uniform samplerCube uAround, uAir;
+${DOME} ${HEAVENS}
 float ggx(float nh, float nl, float nv, float a) {
   float a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0;
   float v = nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2);
@@ -93,7 +152,7 @@ void main() {
   float damp = clamp(uWet * 0.75 + pool, 0.0, 1.0) * step(kind, 0.5) * (1.0 - metal * 0.7);
   alb *= 1.0 - 0.45 * damp; rough = mix(rough, rough * 0.55, damp); rough = mix(rough, 0.05, pool); slope *= 1.0 - 0.93 * pool;
   if (layer == 12.0) rough = max(rough, 0.7); // from afar the eye meets the upright sides of the sleepers, and those do not shine as a wet floor does
-  if (uWet > 0.8) { vec2 c = at * 5.0, id = floor(c); float h = hash(id), t = fract(uTime * 1.3 + h * 7.0), l = length(fract(c) - 0.5); slope += pool * sin((l - t * 0.5) * 50.0) * 0.18 * (1.0 - t) * step(l, 0.5) * step(0.4, h) * normalize(fract(c) - 0.499); }
+  if (uWet > 0.8) { vec2 c = at * 5.0, id = floor(c); float h = hash(id), t = fract(uTime * 1.3 + h * 7.0), l = length(fract(c) - 0.5); slope += pool * smoothstep(0.8, 0.98, uWet) * sin((l - t * 0.5) * 50.0) * 0.18 * (1.0 - t) * step(l, 0.5) * step(0.4, h) * normalize(fract(c) - 0.499); }
 
   // the frame of the picture on this surface
   vec3 dp1 = dFdx(vP), dp2 = dFdy(vP); vec2 du1 = dFdx(uv), du2 = dFdy(uv);
@@ -106,17 +165,18 @@ void main() {
   vec3 nx = dFdx(n), ny = dFdy(n); float a = max(0.004, rough * rough), nv = max(0.02, dot(n, V));
   a = sqrt(min(1.0, a * a + min(0.5 * (dot(nx, nx) + dot(ny, ny)), 0.18))); rough = max(rough, sqrt(a));
   vec3 f0 = mix(vec3(0.04), alb, metal), dif = alb * (1.0 - metal);
-  float foot = footprint(), shade = sunlight(N, 0.0007);
+  float nl = max(0.0, dot(n, uSun));
+  float foot = footprint(), shade = nl > 0.0 ? sunlight(N, 0.0007) : 0.0; // what the sun does not reach needs no look at its shadow
   if (layer == 12.0) { // painted sleepers throw no shadow: what lies between them is shaded by as much as a low sun would leave dark
     shade *= 1.0 - gap * clamp(0.08 * abs(dot(B, uSun)) * inversesqrt(max(dot(B, B), 1e-12)) / max(dot(N, uSun), 0.03), 0.0, 1.0);
   }
 
-  vec3 H = normalize(uSun + V); float nl = max(0.0, dot(n, uSun)), vh = max(0.0, dot(V, H));
+  vec3 H = normalize(uSun + V); float vh = max(0.0, dot(V, H));
   vec3 F = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
   vec3 col = uSunCol * nl * shade * (dif / 3.14159 * (1.0 - F) + F * min(ggx(max(0.0, dot(n, H)), nl, nv, max(a, 0.012)), 40.0)) ;
 
   // the sky from all sides, less of it between the walls
-  vec3 around = ${LITE ? "dome(normalize(n + skyUp * 0.36), 8.0)" : "dome(n, 8.0) * 0.55 + dome(normalize(n + skyUp * 0.8), 7.0) * 0.45"};
+  vec3 around = textureCube(uAround, uSky * n).rgb;
   float open = 0.62 + 0.38 * dot(n, skyUp);
   col += dif * around * open * 1.05;
   vec3 R = reflect(-V, n); vec3 far_ = dome(R, rough * 9.0);
@@ -124,8 +184,8 @@ void main() {
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y; vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
   col += far_ * (f0 * ab.x + ab.y) * mix(1.0, open, 0.5);
 
-  for (int i = 0; i < ${LIGHTS}; i++) {
-    if (uLPos[i].w <= 0.0) continue;
+  for (int i = 0; i < uLCount; i++) { // most of the picture is out of reach of every lamp: that is found out first, and cheaply
+    vec3 off = vP - uLBall[i].xyz; if (dot(off, off) > uLBall[i].w) continue;
     vec3 L = uLPos[i].xyz - vP; float d = length(L); L /= d;
     float f = clamp(1.0 - d / uLPos[i].w, 0.0, 1.0), att = f * f / (1.0 + d * d * 0.018);
     if (uLDir[i].w > 0.5) att *= smoothstep(0.86, 0.985, dot(-L, uLDir[i].xyz)) * 2.6;
@@ -141,6 +201,7 @@ void main() {
   else if (kind == 5.0) { float on = step(0.5, fract(uTime * 1.6 + vP.z * 0.02)); col = col * 0.4 + vec3(1.0, 0.38, 0.03) * (0.12 + 6.0 * on); keep = 0.6; }
   else if (kind == 6.0) col = col * 0.7 + vec3(0.8, 0.85, 0.9) * (0.16 + 0.35 * uNight) * vFx.z;
   else if (kind == 4.0) col = vec3(0.004);
+  else if (kind == 7.0) { col = vC.rgb * (2.4 + 2.2 * uNight) * vFx.y; keep = 0.45; }
   else if (kind == 16.0 && uNight > 0.02 && layer < 10.5) {
     vec3 e = pow(texture(uCol, vec3(uv, layer + 5.0)).rgb, vec3(2.2));
     vec2 room = floor(uv * 6.0 + 0.5) + floor(vFx.x * 97.0);
@@ -157,44 +218,25 @@ void main() {
   col += vec3(0.75, 0.85, 1.0) * wavefront() * (0.25 + stain.r) * (0.35 + 0.65 * uNight) * (kind == 16.0 ? 0.5 : 1.0);
 
   float fog = (1.0 - exp(-pow(dist * uFog, 1.25))) * keep;
-  vec3 air = ${LITE ? "uHaze * uSkyGain * 0.73" : "mix(uHaze * uSkyGain * 0.62, dome(-V, 6.0), 0.3)"} + uSunCol * 0.1 * pow(max(0.0, dot(-V, uSun)), 7.0);
-  gl_FragColor = vec4(pack(mix(col, air, fog)), 1.0);
+  vec3 air = ${LITE ? "uHaze * uSkyGain * 0.73" : "mix(uHaze * uSkyGain * 0.62, textureCube(uAir, uSky * -V).rgb, 0.3)"} + uSunCol * 0.1 * pow(max(0.0, dot(-V, uSun)), 7.0);
+  col = mix(col, air, fog);
+  float gone = smoothstep(${GONE[0].toFixed(1)}, ${GONE[1].toFixed(1)}, vFar);
+  if (gone > 0.0) col = mix(col, heavens(-V), gone); // what is only coming into view is still half sky
+  gl_FragColor = vec4(pack(col), 1.0);
 }`;
 
-const HEAVEN = /* glsl */ `precision highp float; varying vec3 vD; uniform mat3 uSky; uniform vec3 uSun, uSunCol; ${DOME} ${PACK}
-uniform float uNight;
+const HEAVEN = /* glsl */ `precision highp float; varying vec3 vD; uniform mat3 uSky; uniform vec3 uSun, uSunCol; uniform float uNight; ${PACK}
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
-void main() {
-  vec3 d = normalize(vD), q = uSky * d, c = dome(d, 0.0); float a = max(0.0, dot(d, uSun));
-  if (q.y < -0.04) { // the ground far below: blocks and streets, at night their lights
-    vec2 g = q.xz / -q.y * 7.0, id = floor(g), f = abs(fract(g) - 0.5); float w = max(fwidth(g.x), fwidth(g.y)), near = smoothstep(0.35, 0.05, w);
-    float road = smoothstep(0.38 - w, 0.42 + w, max(f.x, f.y)); vec2 s = floor(g * 9.0); vec2 e = fract(g * 9.0) - 0.5;
-    c *= mix(1.0, mix(0.55 + 0.5 * hash(id) + 0.25 * hash(floor(g * 3.0)), 0.75, road), near * 0.8 * smoothstep(-0.05, -0.4, q.y));
-    float spot = smoothstep(0.25, 0.05, length(e)) * step(0.72 - 0.4 * road, hash(s)); c = mix(c, c * 0.45 + mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.9, 0.75), hash(s + 3.0)) * mix(0.06, spot * (0.25 + 0.5 * road), near) * 0.8, uNight * smoothstep(-0.04, -0.2, q.y));
-  }
-  gl_FragColor = vec4(pack(c + uSunCol * (4.0 * smoothstep(0.99985, 0.99996, a) + 0.05 * pow(a, 90.0))), 1.0); }`;
+${DOME} ${HEAVENS}
+void main() { gl_FragColor = vec4(pack(heavens(normalize(vD))), 1.0); }`;
 
 const uniforms = () => ({ ...U, ...SKY, ...C, uTex: stains() });
 const photo = (curved: boolean, fx = new THREE.Vector3(0, 1, 1)) => new THREE.ShaderMaterial({
   defines: curved ? { CURVED: 1 } : {}, vertexShader: VERT_LIT, fragmentShader: PHOTO, side: THREE.DoubleSide, uniforms: { ...uniforms(), uFx: { value: fx } },
 });
 
-const vest = of(CLOTH, 2.1, 0.5, 0.05), trousers = of(CLOTH, 0.07, 0.08, 0.11);
-/** A track worker in a warning jacket with the hood up. */
-const WORKER: Outfit = {
-  coat: [M.cloth, vest], cloth: [M.cloth, trousers], skin: [M.cloth, of(CLOTH, 0.75, 0.48, 0.36)], hair: [M.cloth, vest], shirt: [M.cloth, vest], shoe: [M.cloth, of(CLOTH, 0.09, 0.07, 0.06)],
-  pack: [M.cloth, of(CLOTH, 0.06, 0.065, 0.07)], lamp: [[1, 1, ACCENT], of(WORN)], hem: 0.3, sides: 2.6,
-  hat(g) { g.with(vest).tube([{ y: 0.35, rx: 0.02, rz: 0.03, z: 0.02 }, { y: 0.33, rx: 0.09, rz: 0.1, z: 0.02 }, { y: 0.25, rx: 0.135, rz: 0.145, z: 0.025 }, { y: 0.1, rx: 0.14, rz: 0.15, z: 0.03 }, { y: 0, rx: 0.13, rz: 0.13, z: 0.03 }, { y: -0.06, rx: 0.17, rz: 0.14, z: 0.03 }], M.cloth, 30).smooth(); },
-  body(g) { // reflecting bands, straps
-    const band: [number, number, number] = [1, 1, STRIP]; g.with(of(WORN, 1.6));
-    g.tube([{ y: 0.17, rx: 0.212, rz: 0.142 }, { y: 0.115, rx: 0.202, rz: 0.137 }], band, 30).tube([{ y: 0.05, rx: 0.187, rz: 0.13 }, { y: 0, rx: 0.19, rz: 0.133 }], band, 30);
-    g.with(of(CLOTH, 0.06)); for (const x of [-0.13, 0.13]) g.box(x - 0.022, x + 0.022, 0.12, 0.5, -0.15, 0.15, M.cloth);
-  },
-  back(g) { // a rucksack
-    g.with(of(CLOTH, 0.1, 0.11, 0.12)).loft([{ z: 0.13, pts: [[-0.12, -0.2], [0.12, -0.2], [0.13, 0.12], [0.07, 0.19], [-0.07, 0.19], [-0.13, 0.12]] }, { z: 0.08, pts: [[-0.16, -0.23], [0.16, -0.23], [0.165, 0.14], [0.09, 0.23], [-0.09, 0.23], [-0.165, 0.14]] }, { z: -0.06, pts: [[-0.15, -0.22], [0.15, -0.22], [0.155, 0.14], [0.09, 0.22], [-0.09, 0.22], [-0.155, 0.14]] }], M.cloth).smooth(0.3);
-    g.with(of(WORN, 1.6)).box(-0.1, 0.1, -0.08, -0.05, 0.128, 0.134, [1, 1, STRIP]).with(of(WORN)).box(-0.025, 0.025, 0.02, 0.07, 0.125, 0.145, [1, 1, ACCENT]);
-  },
-};
+/** She is drawn, not photographed: her own way of taking the same light. */
+const figure = (fx: THREE.Vector3) => new THREE.ShaderMaterial({ vertexShader: VERT_LIT, fragmentShader: FIGURE(DOME), side: THREE.DoubleSide, uniforms: { ...uniforms(), uFx: { value: fx } } });
 
 const HOME = `${import.meta.env.BASE_URL}city/`;
 async function file(name: string, again = true): Promise<Blob> {
@@ -252,17 +294,21 @@ async function sky(i: number, gl: THREE.WebGLRenderer) {
 interface Block { side: number; u: number; z: number; top: number; kind: number; seed: number; turn: number }
 interface Line { x: number; y: number; angle: number; speed: number; seed: number }
 
-export class City implements World {
+/** A city folded in on itself around the tracks: its houses, its sky and its light. */
+export class City {
   readonly group = new THREE.Group();
-  readonly hero = new Hero((fx) => photo(false, fx), WORKER);
-  readonly pools: World["pools"];
-  readonly grade = "city";
+  readonly hero = new Hero(figure);
+  /** What her board leaves behind. */
+  readonly trail = new Trail();
+  readonly pools: Pools;
   readonly sun = new THREE.Vector3(0.3, 0.4, -0.8);
   halo = 0.3;
+  /** Where the music comes from, far ahead. */
+  readonly disc = new Disc();
   private blocks: Block[] = [];
   private lines: Line[] = [];
-  private shown = -1;
   private rain: THREE.LineSegments;
+  private gathered = new Gathered();
 
   static async load(gl: THREE.WebGLRenderer) {
     const size = LITE ? 512 : 1024, n = [...Array(12).keys()];
@@ -285,8 +331,16 @@ export class City implements World {
     this.pools = {
       ...parts(this.group, CITY_KIT, photo, 420, { strip: 0.14, car: 0.1, rim: 0.1, rimLamp: 0.1, joint2: 0.12, ramp: 0.2 }), flyover: far(flyover(), 100),
       ...Object.fromEntries([0, 1, 2, 3, 4, 5].map((v) => [`tower${v}`, far(tower(v), 110)])),
-      beam: new Pool(this.group, cone(), beam(true), 160), flare: new Pool(this.group, new THREE.PlaneGeometry(1, 1), flare(true), 900),
-    } as World["pools"];
+      ...Object.fromEntries(TONES.map((_, i) => [`note${i}`, new Pool(this.group, note(i), photo(true), 12, true)])),
+      coin: new Pool(this.group, coin(), photo(true), 110, true), line: new Pool(this.group, line(), photo(true), 60, true),
+      ...Object.fromEntries([2, 3, 1].map((tone, i) => [`cue${i}`, new Pool(this.group, cue(tone), photo(true), 24, true)])), // up, down, aside
+      beam: new Pool(this.group, cone(), beam(), 160), flare: new Pool(this.group, new THREE.PlaneGeometry(1, 1), flare(), 900),
+      glow: new Pool(this.group, new THREE.PlaneGeometry(1, 1), glow(), 500),
+    } as Pools;
+    // the bed changes twice with distance, each time where the eye cannot tell: stones and clips go first, the sleepers themselves only far off
+    this.pools.stripFarther = this.pools.stripFar.plain(coarse(CITY_KIT.strip, 2), LITE ? 0.065 : 0.042);
+    this.pools.glow.mesh.renderOrder = 3;
+    this.group.add(this.disc.mesh, this.trail.mesh);
     this.pools.beam.mesh.renderOrder = 2;
     this.pools.flare.mesh.renderOrder = 3;
 
@@ -314,7 +368,7 @@ export class City implements World {
           vA = smoothstep(-42.0, -25.0, p.z) * (aEnd > 0.0 ? 0.3 : 1.0);
           gl_Position = projectionMatrix * viewMatrix * vec4(p * uSky, 1.0);
         }`,
-      fragmentShader: /* glsl */ `varying float vA; uniform vec3 uHaze; uniform float uSkyGain; ${PACK} void main() { gl_FragColor = vec4(pack(uHaze * uSkyGain * 1.3 + 0.05), vA * 0.3); }`,
+      fragmentShader: /* glsl */ `varying float vA; uniform vec3 uHaze; uniform float uSkyGain, uRain; ${PACK} void main() { gl_FragColor = vec4(pack(uHaze * uSkyGain * 1.3 + 0.05), vA * 0.3 * uRain); }`,
     }));
     lines.frustumCulled = false; lines.renderOrder = 4; lines.userData.air = true;
     return lines;
@@ -322,53 +376,79 @@ export class City implements World {
 
   /** How strongly the film is exposed; read by the stage. */
   expo = 1;
+  /** How hard it rains, 0 to 1. */
+  get rainfall() { return C.uRain.value; }
 
-  palette(i: number, k: number) {
-    i %= LIGHT.length;
-    const p = LIGHT[i], rad = Math.PI / 180;
-    void sky(i, this.gl); void sky((i + 1) % LIGHT.length, this.gl);
-    const t = skies[i];
-    if (this.shown !== i && t instanceof THREE.Texture) {
-      C.uSkyB.value = C.uSkyA.value ?? t; C.uAtB.value.copy(C.uAtA.value);
-      C.uSkyA.value = t; C.uAtA.value.set(p.at[0], p.at[1], p.from[0] * rad, p.from[1] * rad);
-      C.uSkyMix.value = this.shown < 0 ? 1 : 0;
-      this.shown = i;
+  /**
+   * The light at a depth, counted in kilometres. Each has its own, and over its last stretch the next
+   * one comes on: the sun moves across, one sky shows through the other. `k` is how much of the way
+   * there is gone in this frame, for the jump when a run starts over.
+   */
+  light(depth: number, k: number) {
+    const n = LIGHT.length, whole = Math.floor(depth), i = mod(whole, n), j = (i + 1) % n, p = LIGHT[i], q = LIGHT[j], rad = Math.PI / 180;
+    const f = Math.min(1, Math.max(0, (depth - whole - (1 - CHANGE)) / CHANGE)), t = f * f * (3 - 2 * f);
+    void sky(i, this.gl); void sky(j, this.gl);
+    const here = skies[i], next = skies[j];
+    if (this.plates[0] !== i && here instanceof THREE.Texture) {
+      if (this.plates[1] === i) C.uSkyMix.value = 1 - C.uSkyMix.value; // the sky that was coming on is the one here now
+      else { // somewhere else altogether: what was seen most stays behind the new one
+        if (C.uSkyMix.value >= 0.5) { C.uSkyB.value = C.uSkyA.value; this.plates[1] = this.plates[0]; }
+        C.uSkyMix.value = this.plates[0] < 0 ? 1 : 0;
+      }
+      C.uSkyA.value = here; this.plates[0] = i;
     }
-    C.uSkyMix.value += (1 - C.uSkyMix.value) * k;
-    const ease = (u: { value: number }, to: number) => { u.value += (to - u.value) * k; };
-    ease(C.uSkyGain, p.sky); ease(C.uWet, p.wet); ease(SKY.uNight, p.night); ease(U.uFog, p.fog);
-    this.expo += (p.expo - this.expo) * k;
-    SKY.uSunCol.value.lerp(new THREE.Color().setRGB(...p.sun), k);
-    C.uHaze.value.lerp(new THREE.Color().setRGB(...p.haze), k);
-    U.uAccent.value.lerp(new THREE.Color(p.accent), k);
+    if (this.plates[1] !== j && next instanceof THREE.Texture && C.uSkyMix.value > 0.999) { C.uSkyB.value = next; this.plates[1] = j; }
+    C.uSkyB.value ??= C.uSkyA.value;
+    C.uSkyMix.value += ((this.plates[0] === i && this.plates[1] === j ? 1 - t : 1) - C.uSkyMix.value) * k;
+
+    const mix = (a: number, b: number) => a + (b - a) * t, ease = (u: { value: number }, a: number, b: number) => { u.value += (mix(a, b) - u.value) * k; };
+    ease(C.uSkyGain, p.sky, q.sky); ease(C.uWet, p.wet, q.wet); ease(SKY.uNight, p.night, q.night); ease(U.uFog, p.fog, q.fog);
+    this.expo += (mix(p.expo, q.expo) - this.expo) * k;
+    const colour = (a: [number, number, number], b: [number, number, number]) => this.c.setRGB(mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]));
+    SKY.uSunCol.value.lerp(colour(p.sun, q.sun), k);
+    C.uHaze.value.lerp(colour(p.haze, q.haze), k);
+    U.uAccent.value.lerp(this.c.set(p.accent).lerp(this.c2.set(q.accent), t), k);
     U.uGlow.value.copy(C.uHaze.value);
-    const [az, el] = [p.from[0] * rad, p.from[1] * rad];
-    this.sun.lerp(new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)), k);
+    const az = mix(p.from[0], q.from[0]) * rad, el = mix(p.from[1], q.from[1]) * rad;
+    this.sun.lerp(this.v.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)), k).normalize();
+    // both skies are turned so that their suns stand where ours does
+    const at = [Math.atan2(this.sun.x, -this.sun.z), Math.asin(this.sun.y)];
+    for (const [u, plate] of [[C.uAtA, this.plates[0]], [C.uAtB, this.plates[1]]] as const) if (plate >= 0) u.value.set(LIGHT[plate].at[0], LIGHT[plate].at[1], at[0], at[1]);
     this.halo = 0.1 + 0.55 * SKY.uNight.value;
-    this.rain.visible = C.uWet.value > 0.85;
+    const wet = Math.min(1, Math.max(0, (C.uWet.value - 0.8) / 0.18));
+    C.uRain.value = wet * wet * (3 - 2 * wet);
+    this.rain.visible = C.uRain.value > 0.01;
+    this.gathered.update(this.gl);
   }
+  /** Which of the skies the two plates show: the one of this kilometre, the one of the next. */
+  private plates = [-1, -1];
+  private c = new THREE.Color();
+  private c2 = new THREE.Color();
+  private v = new THREE.Vector3();
 
   scenery(s: number, time: number) {
     const m = new THREE.Matrix4(), base = new THREE.Matrix4(), step = new THREE.Matrix4(), child = new THREE.Matrix4(), tall = [96, 91, 102, 81, 90, 112];
     for (const b of this.blocks) {
       const z = mod(b.z + s, PERIOD) - PERIOD + 60;
+      if (-z >= GONE[1]) continue;
       // up is towards the tracks: the foot is far outside. A house follows the shaft by its roof, the end that is near
       m.makeRotationZ((b.side * Math.PI) / 2).multiply(step.makeTranslation(b.u, -b.top, z)).multiply(child.makeRotationY((b.turn * Math.PI) / 2));
-      this.pools[`tower${b.kind}`].add(bendRigid(m, 0, m, true, true).multiply(step.makeTranslation(0, -tall[b.kind], 0)), b.seed);
+      this.pools[`tower${b.kind}`].add(bendRigid(m, 0, m, true, true).multiply(step.makeTranslation(0, -tall[b.kind], 0)), b.seed, 1, 1, -z);
     }
     for (const l of this.lines) {
       base.makeRotationZ(l.angle).setPosition(l.x, l.y, 0);
       const z0 = mod(s, 30) + 36;
-      for (let i = 0; i < 15; i++) this.pools.flyover.add(bendRigid(m.multiplyMatrices(base, step.makeTranslation(0, 0, z0 - i * 30)), -15, m, true), 0.2);
+      for (let i = 0; z0 - i * 30 > -GONE[1]; i++) this.pools.flyover.add(bendRigid(m.multiplyMatrices(base, step.makeTranslation(0, 0, z0 - i * 30)), -15, m, true), 0.2, 1, 1, i * 30 - z0);
       const travel = time * l.speed + s, back = l.speed < 0;
-      for (let i = Math.ceil((-370 - travel) / 15); i * 15 + travel < 40; i++) {
+      for (let i = Math.ceil((-GONE[1] - travel) / 15); i * 15 + travel < 40; i++) {
         const place = mod(back ? -i : i, 11);
         if (place > 5) continue;
+        const far = -(i * 15 + travel), seen = shown(far);
         m.multiplyMatrices(base, step.makeTranslation(0, 0.18, i * 15 + travel + (back ? -14 : 0)));
         if (back) m.multiply(step.makeRotationY(Math.PI));
         bendRigid(m, -7, m, true);
-        this.pools.car.add(m, hash(l.seed + i));
-        if (place === 5) { this.pools.nose.add(m, 0, 1); for (const e of [-1, 1]) flareAt(this.pools.flare, m, e, 1.06, 0.2, 2.4, 0, 0.8); }
+        this.pools.car.add(m, hash(l.seed + i), 1, 1, far);
+        if (place === 5) { this.pools.nose.add(m, 0, 1, 1, far); for (const e of [-1, 1]) flareAt(this.pools.flare, m, e, 1.06, 0.2, 2.4, 0, 0.8 * seen); }
       }
     }
   }

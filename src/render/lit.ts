@@ -4,7 +4,7 @@ import type { Pool } from "./pool";
 import { LITE } from "./quality";
 import { BEND, bend, LIGHTS, U } from "./shader";
 
-/** What the worlds under an open sky share on top of U: the sun, its shadow, which way the sky's up is. */
+/** What is lit by the sky, on top of U: the sun, its shadow, which way the sky's up is. */
 export const SKY = {
   uSun: { value: new THREE.Vector3(0.4, 0.6, -0.7) }, // towards it
   uSunCol: { value: new THREE.Color(1, 1, 1) },
@@ -15,32 +15,28 @@ export const SKY = {
 };
 
 export const VERT_LIT = /* glsl */ `
-attribute vec3 aM; // two numbers the world explains itself, kind
+attribute vec3 aM; // metres a picture covers, how metallic, kind
 attribute vec4 aC; // colour, texture layer
 #ifdef USE_INSTANCING
-attribute vec3 aFx; // seed, lamps on, brightness
+attribute vec4 aFx; // seed, lamps on, brightness, how far along the track
 #else
 uniform vec3 uFx;
 #endif
-uniform float uTime, uS;
-varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC;
+varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC; varying float vFar;
 ${BEND}
 void main() {
   mat4 m = modelMatrix;
   vec3 fx;
 #ifdef USE_INSTANCING
-  m = m * instanceMatrix; fx = aFx;
+  m = m * instanceMatrix; fx = aFx.xyz; vFar = aFx.w;
 #else
-  fx = uFx;
+  fx = uFx; vFar = 0.0;
 #endif
   vec4 w = m * vec4(position, 1.0);
-  if (floor(aM.z + 0.5) == 11.0) { // the wind goes over the grass in waves
-    float q = (w.z - uS) * 0.3 + (w.x + w.y) * 0.4 + uTime * 2.6;
-    w.xyz += normalize(m[0].xyz) * (sin(q) + 0.5 * sin(q * 2.3 + 1.0) + 0.3) * abs(position.y) * aM.y * 0.3;
-  }
   vP = w.xyz;
   vN = normalize(mat3(m) * normal);
 #ifdef CURVED
+  vFar = -vP.z;
   vP = bend(vP, vN);
 #endif
   vL = position * length(m[1].xyz);
@@ -54,9 +50,9 @@ precision highp float;
 #define TAPS ${LITE ? 5 : 10}
 uniform float uTime, uS, uFog, uWavePower, uNight;
 uniform vec3 uFeet, uUp, uAccent, uGlow; uniform vec4 uWave;
-uniform vec4 uLPos[${LIGHTS}], uLDir[${LIGHTS}]; uniform vec3 uLCol[${LIGHTS}];
+uniform vec4 uLPos[${LIGHTS}], uLDir[${LIGHTS}], uLBall[${LIGHTS}]; uniform vec3 uLCol[${LIGHTS}]; uniform int uLCount;
 uniform vec3 uSun, uSunCol; uniform mat3 uSky; uniform mat4 uShadowM; uniform highp sampler2D uShadowT;
-varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC;
+varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC; varying float vFar;
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void dissolve() { // whatever gets between the camera and the runner
