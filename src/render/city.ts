@@ -7,7 +7,7 @@ import { cue, Disc, glow, line, note, TONES, Trail } from "./neon";
 import { flareAt, hash, mod, parts, PERIOD, Pool, type Pools } from "./pool";
 import { coarse } from "./geo";
 import { LITE } from "./quality";
-import { beam, behind, bendRigid, cone, DOME_VERT, flare, GONE, PACK, shown, stains, U } from "./shader";
+import { beam, behind, bendRigid, cone, DOME_VERT, END, flare, GONE, MELT, PACK, shown, stains, U } from "./shader";
 
 interface Light {
   /** Where the sun is on the picture of the sky (0..1 round, radians up), and where it lights from (degrees right, degrees up). */
@@ -106,7 +106,7 @@ vec3 heavens(vec3 d) {
 const PHOTO = /* glsl */ `
 precision highp sampler2DArray;
 ${LIT} ${PACK}
-uniform sampler2DArray uCol, uNrm; uniform sampler2D uTex; uniform float uWet; uniform samplerCube uAround, uAir;
+uniform sampler2DArray uCol, uNrm; uniform sampler2D uTex; uniform float uWet; uniform samplerCube uAround, uAir; uniform vec4 uHeart;
 ${DOME} ${HEAVENS}
 float ggx(float nh, float nl, float nv, float a) {
   float a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0;
@@ -117,6 +117,20 @@ void main() {
   dissolve();
   float kind = floor(vM.z + 0.5), layer = floor(vC.w + 0.5);
   vec3 view = vP - cameraPosition; float dist = length(view);
+  #ifdef TRACK // the track comes out of the thing at its end, and none of it lies beyond
+  float into = smoothstep(${(END - MELT).toFixed(1)}, ${END.toFixed(1)}, vFar), over = 0.0, heart = 0.0;
+  if (into > 0.0) { // before the thing itself it goes grain by grain and lets it show; beside it, it goes into the sky
+    float off = dot(view, uHeart.xyz) > 0.0 ? length(cross(view, uHeart.xyz)) / dist : 9.0;
+    over = smoothstep(uHeart.w * 1.08, uHeart.w * 0.92, off); heart = smoothstep(uHeart.w * 0.5, uHeart.w * 0.12, off);
+    if (vFar >= ${END.toFixed(1)} || ign(gl_FragCoord.yx + 31.0) < into * over) discard;
+  }
+  #endif
+  #ifdef LEAVES // built sleepers give way to painted ones grain by grain: there is no line where the two meet
+  if (ign(gl_FragCoord.xy) < smoothstep(FADE0, FADE1, dist)) discard;
+  #endif
+  #ifdef COMES
+  if (ign(gl_FragCoord.xy) >= smoothstep(FADE0, FADE1, dist)) discard;
+  #endif
   vec3 V = -view / dist, N = normalize(vN);
   if (!gl_FrontFacing) N = -N;
   vec3 an = abs(vLN);
@@ -126,14 +140,37 @@ void main() {
   if (kind == 16.0) uv = (at + (layer > 10.5 ? 0.0 : 1.5)) / max(vM.x, 0.1) + floor(fract(vec2(vFx.x * 13.7, vFx.x * 7.9)) * 6.0) / 6.0;
   else uv = at / max(vM.x, 0.05) + (vM.x > 1.9 && vM.x < 2.05 ? 0.0 : vFx.x * 37.0);
 
-  vec3 alb = texture(uCol, vec3(uv, layer), layer == 12.0 ? -0.8 : 0.0).rgb; alb = pow(alb, vec3(2.2)) * vC.rgb; // painted sleepers are kept a little sharper than a picture of stone needs
-  vec3 nr = texture(uNrm, vec3(uv, layer)).rgb;
-  float gap = 0.0; // on the painted bed: how much of this pixel is stone between sleepers
-  if (layer == 12.0) {
-    float g = abs(fract(uv.y * 3.0) - 0.5), w = fwidth(uv.y * 3.0), up = abs(dot(N, V));
-    gap = mix(smoothstep(0.195 - w, 0.195 + w, g), 0.61, smoothstep(0.3, 0.8, w));
-    // seen low, a sleeper hides the stone behind it and shows its own side instead
-    alb = mix(alb, pow(texture(uCol, vec3(uv, 1.0)).rgb, vec3(2.2)) * vC.rgb * 0.85, gap * clamp(0.2 * sqrt(1.0 - up * up) / max(up, 0.01), 0.0, 1.0));
+  bool bed = layer == ${BED}.0; // the painted bed has no picture of its own: its stone and its sleepers are taken from theirs
+  vec3 alb = pow(texture(uCol, vec3(uv, bed ? ${BALLAST}.0 : layer)).rgb, vec3(2.2)) * vC.rgb;
+  vec3 nr = texture(uNrm, vec3(bed ? uv * 0.667 : uv, bed ? ${PALE}.0 : layer)).rgb;
+  // the frame of the picture on this surface
+  vec3 dp1 = dFdx(vP), dp2 = dFdy(vP); vec2 du1 = dFdx(uv), du2 = dFdy(uv);
+  vec3 p2 = cross(dp2, N), p1 = cross(N, dp1), T = p2 * du1.x + p1 * du2.x, B = p2 * du1.y + p1 * du2.y;
+  /*
+   * The painted bed: stone with sleepers that are not there. What a built bed shows from this side and in this
+   * light is worked out instead: a sleeper stands 8 cm over 41 cm of stone, hides the stone behind it and shows
+   * its own side, and throws its shadow on the stone before or behind it. The tops take the sun, the sky, the
+   * lamps and the shine of a wet floor; the sides take what reaches an upright face, and do not shine. Two
+   * numbers are not reckoned but measured against built sleepers in eight lights: 0.75 of the sun on the
+   * tops, 1.3 of the sky on the sides, and half the shine for the sides at night. With them the two beds
+   * differ by a few parts in a hundred.
+   */
+  float sunned = 1.0, sides = 0.0, sheen = 1.0; vec3 sideN = N;
+  if (bed) {
+    float g = abs(fract(uv.y * 3.0) - 0.5), w = fwidth(uv.y * 3.0);
+    float gap = mix(smoothstep(0.195 - w, 0.195 + w, g), 0.61, smoothstep(0.3, 0.8, w)); // how much of this pixel lies between sleepers
+    vec3 along = B * inversesqrt(max(dot(B, B), 1e-12));
+    float va = dot(along, V), sa = dot(along, uSun), high = max(dot(N, uSun), 0.02);
+    float hid = min(0.197 * abs(va) / max(abs(dot(N, V)), 0.01), 1.0), reach = 0.197 * abs(sa) / high, dark = min(reach, 1.0);
+    bool behind = va * sa > 0.0; // the sun at the back of the one who looks: shadows fall away, and the sides that are seen are lit
+    float stoneLit = behind ? 1.0 - max(hid, dark) : max(0.0, 1.0 - dark - hid);
+    float sideLit = behind ? min(abs(sa) / high, 4.0) * (1.0 - clamp(1.0 - 1.0 / max(reach, 1e-3), 0.0, 1.0)) : 0.0;
+    vec3 top = pow(texture(uCol, vec3(uv * 0.667, ${PALE}.0)).rgb, vec3(2.2)) * 1.05, side = top * hid;
+    alb *= mix(mix(0.68, 0.9, clamp((g - 0.195) / 0.305, 0.0, 1.0)), 0.8, smoothstep(0.3, 0.8, w)); // the stone lies a hand deep: less sky reaches it, least beside the sleepers
+    vec3 inSun = mix(top * 0.75, side * sideLit + alb * stoneLit, gap);
+    alb = mix(top, side + alb * (1.0 - hid), gap);
+    sides = gap * hid; sideN = along * sign(va); sheen = 1.0 - sides * (1.0 - 0.5 * uNight); // at night the sides give back the lights of the town
+    sunned = (inSun.r + inSun.g + inSun.b) / max(alb.r + alb.g + alb.b, 1e-4);
   }
   vec4 stain = texture2D(uTex, at / 11.0 + vFx.x * 5.0), big = texture2D(uTex, at / 47.0 + vFx.x);
   float rough = nr.z, metal = vM.y;
@@ -148,15 +185,10 @@ void main() {
   float flat_ = smoothstep(0.75, 0.95, abs(vLN.y)) * step(kind, 0.5) * (1.0 - metal);
   float pool = flat_ * smoothstep(0.86 - 0.5 * uWet, 0.93 - 0.42 * uWet, stain.b * 0.65 + big.b * 0.5) * step(0.02, uWet);
   if (layer == 2.0) pool *= 0.35;
-  if (layer == 12.0) pool = 0.0;
   float damp = clamp(uWet * 0.75 + pool, 0.0, 1.0) * step(kind, 0.5) * (1.0 - metal * 0.7);
   alb *= 1.0 - 0.45 * damp; rough = mix(rough, rough * 0.55, damp); rough = mix(rough, 0.05, pool); slope *= 1.0 - 0.93 * pool;
-  if (layer == 12.0) rough = max(rough, 0.7); // from afar the eye meets the upright sides of the sleepers, and those do not shine as a wet floor does
   if (uWet > 0.8) { vec2 c = at * 5.0, id = floor(c); float h = hash(id), t = fract(uTime * 1.3 + h * 7.0), l = length(fract(c) - 0.5); slope += pool * smoothstep(0.8, 0.98, uWet) * sin((l - t * 0.5) * 50.0) * 0.18 * (1.0 - t) * step(l, 0.5) * step(0.4, h) * normalize(fract(c) - 0.499); }
 
-  // the frame of the picture on this surface
-  vec3 dp1 = dFdx(vP), dp2 = dFdy(vP); vec2 du1 = dFdx(uv), du2 = dFdy(uv);
-  vec3 p2 = cross(dp2, N), p1 = cross(N, dp1), T = p2 * du1.x + p1 * du2.x, B = p2 * du1.y + p1 * du2.y;
   float inv = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
   vec3 n = normalize(N + (T * slope.x + B * slope.y) * inv * smoothstep(120.0, 20.0, dist));
   rough = max(rough, 0.35 * smoothstep(30.0, 160.0, dist) * (kind == 16.0 ? 0.0 : 1.0));
@@ -167,9 +199,7 @@ void main() {
   vec3 f0 = mix(vec3(0.04), alb, metal), dif = alb * (1.0 - metal);
   float nl = max(0.0, dot(n, uSun));
   float foot = footprint(), shade = nl > 0.0 ? sunlight(N, 0.0007) : 0.0; // what the sun does not reach needs no look at its shadow
-  if (layer == 12.0) { // painted sleepers throw no shadow: what lies between them is shaded by as much as a low sun would leave dark
-    shade *= 1.0 - gap * clamp(0.08 * abs(dot(B, uSun)) * inversesqrt(max(dot(B, B), 1e-12)) / max(dot(N, uSun), 0.03), 0.0, 1.0);
-  }
+  shade *= sunned;
 
   vec3 H = normalize(uSun + V); float vh = max(0.0, dot(V, H));
   vec3 F = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
@@ -178,11 +208,13 @@ void main() {
   // the sky from all sides, less of it between the walls
   vec3 around = textureCube(uAround, uSky * n).rgb;
   float open = 0.62 + 0.38 * dot(n, skyUp);
-  col += dif * around * open * 1.05;
+  vec3 sky = around * open;
+  if (sides > 0.0) sky = mix(sky, textureCube(uAround, uSky * sideN).rgb * (0.62 + 0.38 * dot(sideN, skyUp)) * 1.3, sides);
+  col += dif * sky * 1.05;
   vec3 R = reflect(-V, n); vec3 far_ = dome(R, rough * 9.0);
   vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y; vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
-  col += far_ * (f0 * ab.x + ab.y) * mix(1.0, open, 0.5);
+  col += far_ * (f0 * ab.x + ab.y) * mix(1.0, open, 0.5) * sheen;
 
   for (int i = 0; i < uLCount; i++) { // most of the picture is out of reach of every lamp: that is found out first, and cheaply
     vec3 off = vP - uLBall[i].xyz; if (dot(off, off) > uLBall[i].w) continue;
@@ -190,7 +222,7 @@ void main() {
     float f = clamp(1.0 - d / uLPos[i].w, 0.0, 1.0), att = f * f / (1.0 + d * d * 0.018);
     if (uLDir[i].w > 0.5) att *= smoothstep(0.86, 0.985, dot(-L, uLDir[i].xyz)) * 2.6;
     if (att <= 0.0) continue;
-    vec3 h = normalize(L + V); float l = max(0.0, dot(n, L));
+    vec3 h = normalize(L + V); float l = max(0.0, dot(n, L)); l = mix(l, max(0.0, dot(sideN, L)), sides);
     col += uLCol[i] * vec3(1.0, 0.93, 0.8) * att * l * (dif * 1.3 + (f0 + 0.02) * min(ggx(max(0.0, dot(n, h)), l, nv, max(a, 0.03)), 12.0)) * (0.35 + 0.65 * uNight);
   }
   col *= 1.0 - 0.6 * foot;
@@ -203,7 +235,7 @@ void main() {
   else if (kind == 4.0) col = vec3(0.004);
   else if (kind == 7.0) { col = vC.rgb * (2.4 + 2.2 * uNight) * vFx.y; keep = 0.45; }
   else if (kind == 16.0 && uNight > 0.02 && layer < 10.5) {
-    vec3 e = pow(texture(uCol, vec3(uv, layer + 5.0)).rgb, vec3(2.2));
+    vec3 e = pow(texture(uCol, vec3(uv, layer + 4.0)).rgb, vec3(2.2));
     vec2 room = floor(uv * 6.0 + 0.5) + floor(vFx.x * 97.0);
     float few = 0.25 + 0.5 * uNight, small = smoothstep(0.3, 0.9, 6.0 * max(fwidth(uv.x), fwidth(uv.y))); // rooms smaller than a pixel: their mean, not one of them by chance
     col += e * mix(step(hash(room), few) * (0.5 + hash(room + 5.0)), few, small) * 1.1 * smoothstep(0.0, 0.5, uNight);
@@ -220,8 +252,12 @@ void main() {
   float fog = (1.0 - exp(-pow(dist * uFog, 1.25))) * keep;
   vec3 air = ${LITE ? "uHaze * uSkyGain * 0.73" : "mix(uHaze * uSkyGain * 0.62, textureCube(uAir, uSky * -V).rgb, 0.3)"} + uSunCol * 0.1 * pow(max(0.0, dot(-V, uSun)), 7.0);
   col = mix(col, air, fog);
+  #ifdef TRACK
+  if (into > 0.0) col = mix(col, mix(heavens(-V), vec3(1.0, 0.8, 0.5) * 2.6, heart), into * mix(1.0, heart, over)); // what is left of it before the middle is in its light
+  #else
   float gone = smoothstep(${GONE[0].toFixed(1)}, ${GONE[1].toFixed(1)}, vFar);
   if (gone > 0.0) col = mix(col, heavens(-V), gone); // what is only coming into view is still half sky
+  #endif
   gl_FragColor = vec4(pack(col), 1.0);
 }`;
 
@@ -231,8 +267,8 @@ ${DOME} ${HEAVENS}
 void main() { gl_FragColor = vec4(pack(heavens(normalize(vD))), 1.0); }`;
 
 const uniforms = () => ({ ...U, ...SKY, ...C, uTex: stains() });
-const photo = (curved: boolean, fx = new THREE.Vector3(0, 1, 1)) => new THREE.ShaderMaterial({
-  defines: curved ? { CURVED: 1 } : {}, vertexShader: VERT_LIT, fragmentShader: PHOTO, side: THREE.DoubleSide, uniforms: { ...uniforms(), uFx: { value: fx } },
+const photo = (curved: boolean, fx = new THREE.Vector3(0, 1, 1), defines: Record<string, string | number> = {}) => new THREE.ShaderMaterial({
+  defines: { ...(curved ? { CURVED: 1 } : {}), ...defines }, vertexShader: VERT_LIT, fragmentShader: PHOTO, side: THREE.DoubleSide, uniforms: { ...uniforms(), uFx: { value: fx } },
 });
 
 /** She is drawn, not photographed: her own way of taking the same light. */
@@ -251,27 +287,14 @@ async function file(name: string, again = true): Promise<Blob> {
   }
 }
 const picture = async (name: string) => createImageBitmap(await file(name), { colorSpaceConversion: "none" });
-/**
- * Many pictures of one size, stacked. The one at `BED` is put together here: the track bed as it
- * looks from afar, broken stone with three sleepers across it, as `strip` lays them over two metres.
- * Sleepers that are built get finer than a pixel and ripple; painted, they blur as they should.
- */
+/** Many pictures of one size, stacked. */
 async function stack(names: string[], size: number, gl: THREE.WebGLRenderer) {
-  const data = new Uint8Array(size * size * 4 * (names.length + 1)), pics = await Promise.all(names.map(picture));
+  const data = new Uint8Array(size * size * 4 * names.length), pics = await Promise.all(names.map(picture));
   const c = new OffscreenCanvas(size, size).getContext("2d", { willReadFrequently: true })!;
   c.setTransform(1, 0, 0, -1, 0, size); // pictures start at the top, textures at the bottom
-  const keep = (i: number) => data.set(c.getImageData(0, 0, size, size).data, size * size * 4 * i);
-  pics.forEach((p, i) => { c.drawImage(p, 0, 0, size, size); keep(i < BED ? i : i + 1); });
-  c.drawImage(pics[BALLAST], 0, 0, size, size);
-  if (names[0][0] === "c") for (let k = 0; k <= 3; k++) { // the stone lies a hand deep between the sleepers: less sky reaches it, least beside them
-    const y = (k / 3) * size, h = size / 3, dark = c.createLinearGradient(0, y - h / 2, 0, y + h / 2);
-    for (const [at, a] of [[0, 0.1], [0.195, 0.32], [0.5, 0.1], [0.805, 0.32], [1, 0.1]]) dark.addColorStop(at, `rgba(0,0,0,${a})`);
-    c.fillStyle = dark; c.fillRect(0, y - h / 2, size, h);
-  }
-  for (const at of [1 / 6, 1 / 2, 5 / 6]) { c.save(); c.beginPath(); c.rect(0, (at - 0.065) * size, size, 0.13 * size); c.clip(); c.drawImage(pics[PALE], 0, 0, size, size); c.restore(); }
-  keep(BED);
+  pics.forEach((p, i) => { c.drawImage(p, 0, 0, size, size); data.set(c.getImageData(0, 0, size, size).data, size * size * 4 * i); });
   for (const p of pics) p.close();
-  const t = new THREE.DataArrayTexture(data, size, size, names.length + 1);
+  const t = new THREE.DataArrayTexture(data, size, size, names.length);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true; t.anisotropy = LITE ? 4 : 8; t.needsUpdate = true;
@@ -325,20 +348,27 @@ export class City {
       side: THREE.BackSide, depthWrite: false, uniforms: uniforms(), fragmentShader: HEAVEN, vertexShader: DOME_VERT,
     }));
     behind(heaven).userData.air = true;
+    const onTrack = (curved: boolean, more: Record<string, string | number> = {}) => photo(curved, undefined, { TRACK: 1, ...more });
     const r = mulberry(77), rigid = photo(false), far = (g: THREE.BufferGeometry, cap: number) => { const p = new Pool(this.group, g, rigid, cap); p.cull = true; return p; };
     this.rain = this.addRain(r);
     this.group.add(heaven, this.hero.root, this.rain);
     this.pools = {
-      ...parts(this.group, CITY_KIT, photo, 420, { strip: 0.14, car: 0.1, rim: 0.1, rimLamp: 0.1, joint2: 0.12, ramp: 0.2 }), flyover: far(flyover(), 100),
+      ...parts(this.group, CITY_KIT, onTrack, 420, { strip: 0.14, car: 0.1, rim: 0.1, rimLamp: 0.1, joint2: 0.12, ramp: 0.2 }), flyover: far(flyover(), 100),
       ...Object.fromEntries([0, 1, 2, 3, 4, 5].map((v) => [`tower${v}`, far(tower(v), 110)])),
-      ...Object.fromEntries(TONES.map((_, i) => [`note${i}`, new Pool(this.group, note(i), photo(true), 12, true)])),
-      coin: new Pool(this.group, coin(), photo(true), 110, true), line: new Pool(this.group, line(), photo(true), 60, true),
-      ...Object.fromEntries([2, 3, 1].map((tone, i) => [`cue${i}`, new Pool(this.group, cue(tone), photo(true), 24, true)])), // up, down, aside
+      ...Object.fromEntries(TONES.map((_, i) => [`note${i}`, new Pool(this.group, note(i), onTrack(true), 12, true)])),
+      coin: new Pool(this.group, coin(), onTrack(true), 110, true), line: new Pool(this.group, line(), onTrack(true), 60, true),
+      ...Object.fromEntries([2, 3, 1].map((tone, i) => [`cue${i}`, new Pool(this.group, cue(tone), onTrack(true), 24, true)])), // up, down, aside
       beam: new Pool(this.group, cone(), beam(), 160), flare: new Pool(this.group, new THREE.PlaneGeometry(1, 1), flare(), 900),
       glow: new Pool(this.group, new THREE.PlaneGeometry(1, 1), glow(), 500),
     } as Pools;
-    // the bed changes twice with distance, each time where the eye cannot tell: stones and clips go first, the sleepers themselves only far off
-    this.pools.stripFarther = this.pools.stripFar.plain(coarse(CITY_KIT.strip, 2), LITE ? 0.065 : 0.042);
+    // The bed changes twice with distance. Stones and clips go first, where the eye cannot tell. The sleepers
+    // themselves go far off, and not at once: over the last metres before `edge` both beds are drawn, each
+    // leaving the other its grains. All of it lies where built sleepers still throw a real shadow.
+    const built = this.pools.stripFar, painted = built.plain(coarse(CITY_KIT.strip, 2), LITE ? 0.065 : 0.05);
+    built.blend = LITE ? 18 : 24;
+    const meet = (side: string) => onTrack(true, { [side]: 1, FADE0: (built.edge - built.blend).toFixed(1), FADE1: built.edge.toFixed(1) });
+    built.mesh.material = meet("LEAVES"); painted.mesh.material = meet("COMES");
+    this.pools.stripFarther = painted;
     this.pools.glow.mesh.renderOrder = 3;
     this.group.add(this.disc.mesh, this.trail.mesh);
     this.pools.beam.mesh.renderOrder = 2;

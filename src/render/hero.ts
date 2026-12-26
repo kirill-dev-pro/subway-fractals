@@ -279,6 +279,8 @@ const LINKS = 20, LINK = 0.047, HIP = 0.88, THIGH = 0.41, SHIN = 0.4, SOLE = 0.0
 /** What the stage tells her every frame. */
 export interface Frame {
   dt: number; time: number; pose: Pose;
+  /** Her moves are made at once: she is in the new pose within a frame or two, whatever she was doing. */
+  quick?: boolean;
   /** Where she is in her stride, counted in strides: two steps, one to a half beat of the music. */
   step: number;
   /** Whether she has the board, and whether the run is over. */
@@ -374,7 +376,7 @@ export class Hero {
 
   update(o: Frame) {
     const { dt, time } = o, B = this.blend, sin = Math.sin, cos = Math.cos;
-    for (const p of Object.keys(B) as Pose[]) B[p] += ((p === o.pose ? 1 : 0) - B[p]) * Math.min(1, dt * 16);
+    for (const p of Object.keys(B) as Pose[]) B[p] += ((p === o.pose ? 1 : 0) - B[p]) * Math.min(1, dt * (o.quick ? 55 : 16));
     if (this.ride > 0.5 && !o.board) this.away = 0;
     this.away += dt;
     this.ride += ((o.board ? 1 : 0) - this.ride) * Math.min(1, dt * (o.board ? 5 : 10));

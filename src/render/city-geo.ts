@@ -5,7 +5,7 @@ import type { Kit } from "./pool";
 
 /** Photographed surfaces, in the order they are packed (public/city). */
 const CONCRETE = 0, PALE = 1, BALLAST = 2, RUST = 3, STEEL = 4, TAR = 5, CLOTH = 6, WORN = 7, BRICK = 8, SLATE = 9, UMBER = 10, OFFICE = 11;
-/** Not a photograph: stone with sleepers painted on it, put together when the pictures load. The lit windows of the houses follow it. */
+/** Not a photograph: the track bed from afar, stone and sleepers worked out where it is drawn. The lit windows of the houses are packed from here on. */
 const BED = 12;
 const of = (layer: number, r = 1, g = r, b = r) => [r, g, b, layer];
 /** Metres a picture covers, how metallic it is, kind. */
@@ -27,7 +27,7 @@ function strip() {
   for (let i = 0; i + 1 < bed.length; i++) { const [a, y] = bed[i], [b, z] = bed[i + 1], kerb = i === 0 || i === 4; g.with(kerb ? pale : stones).quad([a, y, 0], [b, z, 0], [b, z, -L], [a, y, -L], kerb ? M.wall : M.stones); }
   // a little way off: no loose stones and no clips; from afar the sleepers too are only painted on the bed
   const near = far() === 0, plainer = far() > 1;
-  if (plainer) g.with(of(BED, 1.02, 1, 0.98)).quad([-1.28, 0.2, 0], [1.28, 0.2, 0], [1.28, 0.2, -L], [-1.28, 0.2, -L], M.stones).with(stones).quad([-1.42, 0.13, 0], [-1.28, 0.2, 0], [-1.28, 0.2, -L], [-1.42, 0.13, -L], M.stones).quad([1.28, 0.2, 0], [1.42, 0.13, 0], [1.42, 0.13, -L], [1.28, 0.2, -L], M.stones);
+  if (plainer) g.with(of(BED, 1, 0.97, 0.94)).quad([-1.28, 0.2, 0], [1.28, 0.2, 0], [1.28, 0.2, -L], [-1.28, 0.2, -L], M.stones).with(stones).quad([-1.42, 0.13, 0], [-1.28, 0.2, 0], [-1.28, 0.2, -L], [-1.42, 0.13, -L], M.stones).quad([1.28, 0.2, 0], [1.42, 0.13, 0], [1.42, 0.13, -L], [1.28, 0.2, -L], M.stones);
   if (near) for (let i = 0; i < 46; i++) { const x = (r() - 0.5) * 3, z = -r() * L; if (Math.abs(Math.abs(x) - 0.85) > 0.13) g.with(of(BALLAST, 0.8 + r() * 0.5)).ball([x, 0.13, z], 0.045 + r() * 0.05, M.stones, 0, [1.2, 0.7, 1]); }
   for (let i = 0; i < 9; i++) { // concrete sleepers, waisted in the middle
     const z = -0.333 - i * 0.6667;

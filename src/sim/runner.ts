@@ -23,11 +23,19 @@ export interface Ground {
   hasTrack(face: Face, lane: number, s: number): boolean;
   around(s: number): readonly Obstacle[];
   notesAround?(s: number): readonly Note[];
+  /**
+   * Moves are made at once, and each one ends the one before it: a jump is at its height within a few
+   * hundredths of a second and sinks from there, a second jump or a slide can be made in the air, a
+   * step aside is over almost as it is asked for. Gravity does not turn in such a run.
+   */
+  quick?: boolean;
 }
 
 export const GRAVITY = 44;
 export const JUMP = 14.6;
 export const AIR = (2 * JUMP) / GRAVITY;
+/** How high a jump goes. */
+export const APEX = (JUMP * JUMP) / (2 * GRAVITY);
 /** The music's beat is as long as a jump: whoever leaves the ground on one comes down on the next. */
 export const BEAT = AIR;
 /** Moves are made on halves of a beat. */
@@ -36,6 +44,8 @@ export const SLIDE = 0.62;
 export const CHARGE = 80;
 const NOTE_CHARGE = 12;
 const LANE_SPEED = 23;
+// a quick runner: metres a second aside, the time a jump takes to cover most of its height, and how fast a slide comes down from the air
+const DASH = 80, RISE = 0.018, SLAM = 70;
 const HALF = 0.4;
 const STEP = 0.75;
 
@@ -66,8 +76,16 @@ export class Runner {
   private queued: Input | null = null;
   private queuedT = 0;
   private dive = false;
+  /** A quick jump: metres still to rise, the height it started from, and seconds since. */
+  private rise = 0;
+  private base = 0;
+  private aloft = 0;
+  /** What pulls her down: less than gravity while a quick jump sinks, so that it lasts a beat all the same. */
+  private pull = GRAVITY;
 
   constructor(private ground: Ground, private ghost = false) {}
+
+  get quick() { return !!this.ground.quick; }
 
   /** Gravity turns once between two landings. */
   get canTurn() { return !this.shifted; }
@@ -86,6 +104,19 @@ export class Runner {
 
   private act(i: Input): boolean {
     if (i === "up") {
+      if (this.quick) {
+        // from wherever she is, running, sliding or in the air, to the height of a jump over what is under her
+        const floor = this.grounded || this.coyote > 0 ? this.h : this.surface(this.ground.around(this.s));
+        this.base = floor > -1 ? floor : this.h;
+        this.rise = Math.max(0, this.base + APEX - this.h);
+        this.aloft = 0;
+        this.grounded = false;
+        if (this.rise <= 0) this.sink(DT);
+        this.coyote = 0;
+        this.slide = 0;
+        this.events.push({ type: "jump" });
+        return true;
+      }
       if (this.grounded || this.coyote > 0) {
         this.vh = JUMP;
         this.grounded = false;
@@ -97,6 +128,13 @@ export class Runner {
       return this.shift(2);
     }
     if (i === "down") {
+      if (this.quick) {
+        // the slide begins now; from the air she is on the ground a moment later
+        if (!this.grounded) { this.rise = 0; this.pull = GRAVITY; this.vh = -SLAM; }
+        this.slide = SLIDE;
+        this.events.push({ type: "slide" });
+        return true;
+      }
       if (!this.grounded) { this.vh = Math.min(this.vh, -30); if (!this.dive) this.events.push({ type: "dive" }); this.dive = true; return true; }
       this.slide = SLIDE;
       this.events.push({ type: "slide" });
@@ -115,6 +153,13 @@ export class Runner {
     this.lane = next;
     this.events.push({ type: "lane", by });
     return true;
+  }
+
+  /** From the top of a quick jump she sinks so as to be down a jump's time after she left the ground: on the next beat. */
+  private sink(dt: number) {
+    const left = Math.max(0.2, AIR - this.aloft);
+    this.vh = 0;
+    this.pull = Math.max(1, (2 * (this.h - this.base)) / (left * (left + dt)));
   }
 
   /** Gravity turns by a quarter to a side, or flips over. */
@@ -158,6 +203,8 @@ export class Runner {
     this.shifted = true;
     this.slide = 0;
     this.coyote = 0;
+    this.rise = 0;
+    this.pull = GRAVITY;
     this.mult = Math.min(9, this.mult + 1);
     this.multT = 7;
     this.events.push({ type: "shift", by });
@@ -181,21 +228,30 @@ export class Runner {
     }
 
     const u0 = this.u, h0 = this.h;
-    const want = laneU(this.lane), move = LANE_SPEED * dt;
+    const want = laneU(this.lane), move = (this.quick ? DASH : LANE_SPEED) * dt;
     this.u = Math.abs(want - this.u) <= move ? want : this.u + Math.sign(want - this.u) * move;
 
     const near = this.ground.around(this.s);
     const floor = this.surface(near);
     if (this.grounded) {
       if (floor > this.h - 0.35) this.h = Math.max(floor, 0);
-      else { this.grounded = false; this.vh = 0; this.coyote = 0.1; }
+      else { this.grounded = false; this.vh = 0; this.coyote = 0.1; this.pull = GRAVITY; }
     }
-    if (!this.grounded) {
-      this.vh -= GRAVITY * dt;
+    if (!this.grounded && this.rise > 0) {
+      // most of the way up in the first hundredths of a second, the rest more and more slowly
+      const by = Math.min(this.rise, Math.max(this.rise * (1 - Math.exp(-dt / RISE)), 6 * dt));
+      this.h += by;
+      this.rise -= by;
+      this.vh = by / dt;
+      this.aloft += dt;
+      if (this.rise <= 0) this.sink(dt);
+    } else if (!this.grounded) {
+      this.vh -= this.pull * dt;
       this.h += this.vh * dt;
       if (this.vh <= 0 && this.h <= floor && h0 >= floor - STEP) {
         this.h = floor;
         this.vh = 0;
+        this.pull = GRAVITY;
         this.grounded = true;
         this.shifted = false;
         this.events.push({ type: "land" });
@@ -247,7 +303,7 @@ export class Runner {
       if (top <= this.h + (this.vh <= 0 ? STEP : 0.1)) continue; // standing on it
       if (!overlaps(this.rect(u0, h0), r)) {
         if (overlaps(this.rect(this.u, h0), r)) { this.bounce(u0); if (this.dead) return; continue; }
-        if (this.vh > 0) { this.h = h0; this.vh = 0; continue; } // a bump of the head
+        if (this.vh > 0) { this.h = h0; this.vh = 0; this.rise = 0; this.pull = GRAVITY; continue; } // a bump of the head
       }
       return this.fail("crash");
     }

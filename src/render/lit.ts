@@ -29,6 +29,9 @@ void main() {
   vec3 fx;
 #ifdef USE_INSTANCING
   m = m * instanceMatrix; fx = aFx.xyz; vFar = aFx.w;
+#if defined(TRACK) && !defined(CURVED)
+  vFar -= position.z * sign(instanceMatrix[2].z); // a carriage is long: each part of it knows how far along the track it is, whichever way it faces
+#endif
 #else
   fx = uFx; vFar = 0.0;
 #endif
@@ -106,12 +109,12 @@ export class Shadow {
   }
 
   render(gl: THREE.WebGLRenderer, scene: THREE.Scene, pools: Pool[], hero: Hero, others: THREE.Object3D[]) {
-    const mid = bend(new THREE.Vector3(0, 0, -26)), cam = this.cam, sun = SKY.uSun.value;
+    const mid = bend(new THREE.Vector3(0, 0, -31)), cam = this.cam, sun = SKY.uSun.value;
     cam.position.copy(mid).addScaledVector(sun, 190);
     cam.up.set(0, 0, 1);
     cam.lookAt(mid);
     // just wide enough for the shaft from behind the camera to where haze takes over
-    const across = 15, along = 44 * Math.sqrt(Math.max(0.05, 1 - sun.z * sun.z)) + 14 * Math.abs(sun.z);
+    const across = 15, along = 50 * Math.sqrt(Math.max(0.05, 1 - sun.z * sun.z)) + 14 * Math.abs(sun.z);
     cam.left = -across - 3; cam.right = across + 3; cam.top = along; cam.bottom = -along;
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
@@ -120,7 +123,7 @@ export class Shadow {
     const kept: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [], hidden: THREE.Object3D[] = [];
     const swap = (m: THREE.Mesh, to: THREE.Material) => { kept.push([m, m.material]); m.material = to; };
     for (const p of pools) {
-      if (p.casts) swap(p.mesh, p.curved ? this.curved : this.rigid);
+      if (p.casts) { swap(p.mesh, p.curved ? this.curved : this.rigid); p.mesh.visible = true; }
       else if (p.mesh.visible) { p.mesh.visible = false; hidden.push(p.mesh); }
     }
     for (const o of others) if (o.visible) { o.visible = false; hidden.push(o); }
@@ -130,5 +133,6 @@ export class Shadow {
     gl.render(scene, cam);
     for (const [m, mat] of kept) m.material = mat;
     for (const o of hidden) o.visible = true;
+    for (const p of pools) if (p.unseen) p.mesh.visible = false;
   }
 }

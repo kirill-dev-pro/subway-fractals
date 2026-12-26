@@ -144,8 +144,8 @@ function layer(by: number) {
 
 function hear(e: RunnerEvent) {
   switch (e.type) {
-    case "jump": beat("snare"); break;
-    case "slide": beat("shh"); break;
+    case "jump": if (runner.quick) stage.moved("jump"); beat("snare"); break;
+    case "slide": if (runner.quick) stage.moved("slide"); beat("shh"); break;
     case "dive": beat("tick"); break;
     case "lane": beat("tick", e.by * 0.6); break;
     case "shift": stage.shift(e.by, runner); slowmo = 0.62; beat("tom", e.by === 2 ? 0 : e.by * 0.5); break;
@@ -310,10 +310,12 @@ const view = $("view");
 view.addEventListener("pointerdown", (e) => { from = { x: e.clientX, y: e.clientY, id: e.pointerId }; });
 view.addEventListener("pointermove", (e) => {
   if (!from || from.id !== e.pointerId || screen !== "run") return;
-  const dx = e.clientX - from.x, dy = e.clientY - from.y;
-  if (Math.max(Math.abs(dx), Math.abs(dy)) < 26) return;
-  press(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "down" : "up");
-  from = null; // one swipe, one move
+  const dx = e.clientX - from.x, dy = e.clientY - from.y, ax = Math.abs(dx), ay = Math.abs(dy);
+  if (Math.max(ax, ay) < 26) return;
+  const aside: Input = dx > 0 ? "right" : "left", along: Input = dy > 0 ? "down" : "up";
+  // one swipe, one move; where moves are quick a swipe to a corner is two at once
+  if (runner.quick && Math.min(ax, ay) > 0.6 * Math.max(ax, ay)) { press(aside); press(along); } else press(ax > ay ? aside : along);
+  from = null;
 });
 window.addEventListener("pointerup", () => { from = null; });
 window.addEventListener("pointercancel", () => { from = null; });

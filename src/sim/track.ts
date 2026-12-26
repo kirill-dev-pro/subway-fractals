@@ -10,7 +10,7 @@ import { AIR, BEAT, COIN, type Ground, HALF_BEAT, type Input, type Note, Runner,
 export type Mode = "notes" | "coins" | "beat";
 
 interface Sample { s: number; face: Face; rect: Rect; x: number; y: number }
-export interface Action { s: number; t: number; input: Input; face: Face; lane: number; hint?: Hint }
+export interface Action { s: number; t: number; input: Input; face: Face; lane: number; hint?: Hint; /** Made together with the one before it. */ with?: boolean }
 export type Hint = "lane" | "jump" | "slide" | "side" | "flip";
 type Move = "siding" | "run" | "lane" | "jump" | "slide" | "hop" | "side" | "flip" | "ramp";
 
@@ -28,6 +28,7 @@ const FILL_LAG = 290; // trains wait until the decks they come from are known
 const HOLE = 8;
 const REACH = 10; // modules drafted beyond the one whose end is being checked
 const SLACK = 0.13; // seconds a player may be early or late
+const NEAR = 0.2; // seconds past its line that a barrier stands in a run by the beat: the move is made there, not ahead of it
 
 /**
  * An endless track. A ghost runs first and leaves a path that is known to be
@@ -61,6 +62,8 @@ export class Track implements Ground {
   private script: Move[] = ["run", "run", "lane", "run", "jump", "run", "slide", "run", "side", "run", "flip", "run", "lane", "siding"];
   private coinRun = { on: true, left: 10, at: 0 };
   private last: Move = "run";
+  /** In a run by the beat: the next move comes half a beat after the last. */
+  private tight = false;
   /** When the next note is due, in beats; how long the way has run straight; a note waiting for the way to run straight on. */
   private noteRun = { next: 5, steady: 0, held: null as { at: Sample; left: number } | null, count: 0, last: -1 };
   private wishes: { s: number; face: Face; lane: number; until?: number }[] = [];
@@ -69,12 +72,15 @@ export class Track implements Ground {
   constructor(readonly seed: number, readonly mode: Mode = "notes") {
     this.rng = mulberry(seed);
     if (mode === "beat") this.script = ["run", "jump", "slide", "lane", "lane", "jump", "lane", "slide"];
-    this.ghost = new Runner({ hasTrack: () => true, around: (s) => this.around(s) }, true);
+    this.ghost = new Runner({ hasTrack: () => true, around: (s) => this.around(s), quick: this.quick }, true);
     this.advance(18);
     this.extend(0);
   }
 
   // --- what a runner asks ---
+
+  /** A run by the beat is made of quick moves. */
+  get quick() { return this.mode === "beat"; }
 
   hasTrack(face: Face, lane: number, s: number) { return (this.tracks(face, Math.floor(s / MOD)) & (1 << lane)) !== 0; }
   hasDeck(face: Face, s: number) { return this.tracks(face, Math.floor(s / MOD)) !== 0; }
@@ -151,15 +157,15 @@ export class Track implements Ground {
     g.events.length = 0;
   }
 
-  private press(input: Input, hint?: Hint) {
-    this.actions.push({ s: this.ghost.s, t: this.ghost.t, input, face: this.ghost.face, lane: this.ghost.lane, hint });
+  private press(input: Input, hint?: Hint, also = false) {
+    this.actions.push({ s: this.ghost.s, t: this.ghost.t, input, face: this.ghost.face, lane: this.ghost.lane, hint, with: also || undefined });
     this.ghost.press(input);
   }
 
   private settle() { while (!this.ghost.grounded) this.advance(1); }
 
   private plan() {
-    const g = this.ghost, s = g.s, v = speedAt(s), hard = Math.min(1, s / 8000), beat = this.mode === "beat";
+    const g = this.ghost, s = g.s, v = speedAt(s), hard = Math.min(1, s / 8000), beat = this.mode === "beat", ease = Math.min(1, s / 2600);
     const hint = this.script.length > 0;
     let move = this.script.shift();
     if (hint && !this.script.length) this.nextTurn = s + 150;
@@ -173,7 +179,8 @@ export class Track implements Ground {
     const turning = this.turning(s + v) || this.turning(s);
     if (!move) {
       const w = (m: Move, n: number): [Move, number] => [m, this.last === m && m !== "lane" ? n * 0.3 : n];
-      move = beat ? this.pick([w("lane", 3), w("jump", 2), w("slide", 1.7)]) : this.pick([
+      // half a beat after a jump she is still over its barrier, and after a slide still under: the other of the two does not fit there
+      move = beat ? this.pick([w("lane", 3), w("jump", this.tight && this.last === "slide" ? 0 : 2), w("slide", this.tight && this.last === "jump" ? 0 : 1.7)]) : this.pick([
         w("run", turning ? 2 : 1.6 - hard), w("lane", 3), w("jump", 1.7), w("slide", 1.4),
         w("hop", turning ? 0 : 1), w("side", turning ? 0 : 1.8 + hard), w("flip", turning ? 0 : 1.3 + hard), w("siding", turning || s + 150 > this.nextTurn ? 0 : 2.4), w("ramp", turning ? 0 : 1),
       ]);
@@ -184,8 +191,16 @@ export class Track implements Ground {
       case "run": this.advance(v * 0.6); break;
       case "lane": {
         const by = g.lane === 0 ? 1 : g.lane === 2 ? -1 : this.rng() < 0.5 ? 1 : -1;
-        this.wishes.push({ s: s + v * 0.36, face: g.face, lane: g.lane });
+        const from = g.lane;
+        this.wishes.push({ s: s + v * 0.36, face: g.face, lane: from });
         this.press(by > 0 ? "right" : "left", hint ? "lane" : undefined);
+        if (beat && !hint && this.rng() < 0.4 * Math.max(0, ease - 0.25)) {
+          // two moves at once: a train on her own track, and a barrier across the other two
+          const also = this.rng() < 0.55 ? "jump" : "slide";
+          for (const l of [0, 1, 2]) if (l !== from) this.obstacles.push((also === "jump" ? Ob.low : Ob.high)(s + v * NEAR, g.face, l));
+          this.press(also === "jump" ? "up" : "down", undefined, true);
+          this.last = also;
+        }
         this.advance(v * 0.3);
         break;
       }
@@ -193,9 +208,9 @@ export class Track implements Ground {
       case "slide": {
         const lanes = hint || beat || this.rng() < 0.3 ? [0, 1, 2] : [g.lane];
         const make = move === "jump" ? Ob.low : Ob.high;
-        for (const l of lanes) this.obstacles.push(make(s + v * (move === "jump" ? AIR / 2 : 0.3), g.face, l));
+        for (const l of lanes) this.obstacles.push(make(s + v * (beat ? NEAR : move === "jump" ? AIR / 2 : 0.3), g.face, l));
         this.press(move === "jump" ? "up" : "down", hint ? move : undefined);
-        this.advance(v * 0.66);
+        if (!beat) this.advance(v * 0.66); // a quick runner need not come down first: her next move ends this one
         break;
       }
       case "hop": {
@@ -271,16 +286,15 @@ export class Track implements Ground {
         break;
       }
     }
-    this.settle();
     if (beat) {
-      // every move is asked for on a line of the music: four beats apart while it is being learnt, then two, one, and for steps aside half a beat
-      const ease = Math.min(1, s / 2600);
-      let gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0, 0.6 - 2 * ease)], [2, 1.3 - 0.5 * ease], [1, 2.2 * ease], [0.5, move === "lane" ? Math.max(0, ease - 0.35) * 1.6 : 0]]);
-      if (move === "jump") gap = Math.max(2, gap); // a jump comes down on the next beat: whoever left the ground late is still in the air then
+      // every move is asked for on a line of the music: four beats apart while it is being learnt, then two, one, and at last half a beat
+      const gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0, 0.6 - 2 * ease)], [2, 1.3 - 0.5 * ease], [1, 2.2 * ease], [0.5, Math.max(0, ease - 0.35) * (this.last === "lane" ? 1.6 : 0.9)]]);
+      this.tight = gap < 1;
       while (g.t < at + gap * BEAT - 1e-9) this.walk();
       g.events.length = 0;
       return this.sync(gap < 1 ? HALF_BEAT : BEAT);
     }
+    this.settle();
     this.advance(v * (hint ? 1.1 : 0.45 - 0.15 * hard + this.rng() * 0.35));
     // the next move falls on a beat, later more and more often between two
     this.sync(hint || this.rng() > hard * 0.8 ? BEAT : HALF_BEAT);
@@ -559,13 +573,15 @@ export class Track implements Ground {
 /** Plays a track by the ghost's own moves. */
 export class Pilot {
   private done = -1;
+  private made = new WeakSet<Action>();
   constructor(private track: Track, private runner: Runner, private late: () => number = () => 0) {}
   private wait = 0;
   step() {
     for (const a of this.track.actions) {
-      if (a.s <= this.done) continue;
+      if (a.s < this.done || this.made.has(a)) continue;
       if (a.s + this.wait > this.runner.s) return;
       this.done = a.s;
+      this.made.add(a);
       this.wait = this.late() * speedAt(a.s);
       this.runner.press(a.input);
     }

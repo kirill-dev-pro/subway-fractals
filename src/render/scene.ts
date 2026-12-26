@@ -3,7 +3,7 @@ import type { Music } from "../music/score";
 import { type Face, H, laneAt, laneU, MOD, RIGHT, rollTo, TRAIN_H, UP } from "../sim/frame";
 import { crossAt, near, type Obstacle } from "../sim/obstacle";
 import { BEAT, CHARGE, COIN, type Input, type Runner } from "../sim/runner";
-import { type Track, TURN_LEN, VIEW } from "../sim/track";
+import { type Track, TURN_LEN } from "../sim/track";
 import { City } from "./city";
 import type { Pose } from "./hero";
 import { Shadow, SKY } from "./lit";
@@ -11,7 +11,7 @@ import { TONES } from "./neon";
 import { ease, flareAt, hash, Pool } from "./pool";
 import { Post } from "./post";
 import { DENSITY, LITE } from "./quality";
-import { bend, bendRigid, GONE, LIGHTS, shown, U } from "./shader";
+import { bend, bendRigid, emerged, END, LIGHTS, U } from "./shader";
 
 const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
 const SPOT = 0.86; // the cosine of half a headlight's cone: outside it there is none of its light
@@ -36,6 +36,10 @@ export class Stage {
   private roll = 0; // where the camera's up points, radians
   private rollTo = 0;
   private rollV = 0;
+  /** What a quick move leaves behind it: a stretch or a squash, a lean, and the height the eye has got to. */
+  private pop = 0;
+  private tilt = 0;
+  private hop = 0;
   private skyRoll = 0; // the sky follows gravity too, only later
   private camPos = new THREE.Vector2(0, -3);
   private waveAge = 9;
@@ -89,6 +93,8 @@ export class Stage {
   }
   /** The runner made a move: in time or not. */
   beat(on: boolean) { this.world.disc.hit(on); if (on) this.pulse = Math.max(this.pulse, 0.16); else this.shake = Math.max(this.shake, 0.3); }
+  /** A quick move was made. It is over at once; what is seen after it is its inertia: she is stretched by a jump and pressed down by a slide. */
+  moved(kind: "jump" | "slide") { this.pop = kind === "jump" ? 1 : -1; }
   /** A note was picked up. */
   took(tone: number) { this.world.disc.took(tone); this.bursts.push({ tone, age: 0 }); this.pulse = Math.max(this.pulse, 0.4); this.tone = tone; }
   /** How hard it rains, 0 to 1. */
@@ -99,7 +105,7 @@ export class Stage {
 
   reset(runner: Runner) {
     this.roll = this.rollTo = this.skyRoll = (runner.face * Math.PI) / 2;
-    this.rollV = this.shake = this.pulse = 0;
+    this.rollV = this.shake = this.pulse = this.pop = this.tilt = this.hop = 0;
     this.camPos.set(runner.x, runner.y);
     this.fall.set(0, 0, 0);
     this.waveAge = 9;
@@ -148,6 +154,8 @@ export class Stage {
     for (const p of pools) p.flush();
     this.shadow.render(this.gl, this.scene, pools, this.hero, this.world.group.children.filter((o) => o.userData.air));
 
+    const heart = this.p.setFromMatrixPosition(this.world.disc.mesh.matrix).sub(this.camera.position), away = heart.length();
+    U.uHeart.value.set(heart.x / away, heart.y / away, heart.z / away, this.world.disc.reach / away);
     const sun = this.p.copy(this.camera.position).addScaledVector(SKY.uSun.value, 500).project(this.camera);
     if (sun.z > 1) sun.set(-9, -9, 0); // behind the camera
     this.pulse *= Math.exp(-dt * 3.2);
@@ -174,7 +182,9 @@ export class Stage {
     this.rollV += ((this.rollTo - this.roll) * k - this.rollV * c) * dt;
     this.roll += this.rollV * dt;
     // follows the runner, hops only partly, and hangs over their head whichever way that is
-    const u = runner.u * 0.8, hop = Math.max(-1, runner.h), h = (hop < 2.4 ? hop * 0.72 : hop - 0.67) - H;
+    // a quick jump is at its height at once: the eye rises after it, not with it
+    this.hop += (Math.max(-1, runner.h) - this.hop) * (runner.quick && !runner.dead ? ease(7, dt) : 1);
+    const u = runner.u * 0.8, hop = this.hop, h = (hop < 2.4 ? hop * 0.72 : hop - 0.67) - H;
     const tx = r[0] * u + n[0] * h, ty = r[1] * u + n[1] * h;
     const e = ease(runner.dead ? 2 : 17, dt);
     this.camPos.x += (tx - this.camPos.x) * e;
@@ -210,7 +220,12 @@ export class Stage {
     // upright on the screen at all times: it is the world that turns
     const turning = Math.abs(this.rollTo - this.roll) > 0.5;
     const pose: Pose = runner.dead ? "fall" : runner.slide > 0 ? "slide" : runner.grounded ? "run" : turning ? "turn" : "air";
-    const lean = (laneU(runner.lane) - runner.u) * -0.075 * (1 + 1.3 * hero.ride);
+    let lean = (laneU(runner.lane) - runner.u) * -0.075 * (1 + 1.3 * hero.ride);
+    if (runner.quick) { // a quick step aside is over in a moment: she leans into it at once and comes upright after it
+      this.tilt += (lean - this.tilt) * ease(Math.abs(lean) > Math.abs(this.tilt) ? 60 : 9, dt);
+      lean = this.tilt;
+    }
+    this.pop *= Math.exp(-dt * 9);
     if (runner.dead) {
       this.lift.x -= n[0] * 16 * dt; this.lift.y -= n[1] * 16 * dt;
       this.fall.addScaledVector(this.lift, dt * 0.55);
@@ -221,10 +236,11 @@ export class Stage {
     const off = new THREE.Vector3(0, -mid, 0).applyQuaternion(q);
     root.position.set(runner.x + n[0] * mid, runner.y + n[1] * mid, 0).add(off).add(this.fall);
     root.quaternion.copy(q);
-    root.scale.setScalar(1.05);
+    const pop = runner.dead ? 0 : this.pop;
+    root.scale.set(1.05 * (1 - 0.07 * pop), 1.05 * (1 + (pop > 0 ? 0.16 : 0.1) * pop), 1.05);
     const since = (i: number) => Math.max(0, v.t - v.music.last[i]), board = runner.charge >= CHARGE && !runner.dead;
     hero.update({
-      dt, time, pose, step: v.t / BEAT, board, dead: runner.dead, up: this.up.set(-Math.sin(this.roll), Math.cos(this.roll), 0),
+      dt, time, pose, quick: runner.quick, step: v.t / BEAT, board, dead: runner.dead, up: this.up.set(-Math.sin(this.roll), Math.cos(this.roll), 0),
       glow: v.music.levels.map((l, i) => (l ? 0.3 + 0.2 * l + 1.3 * Math.exp(-since(i) * 5) : 0)), kick: Math.exp(-since(6) * 6),
     });
     this.world.trail.update(v.s, runner.x + n[0] * hero.hover, runner.y + n[1] * hero.hover, across[0], across[1], board && hero.ride > 0.7);
@@ -252,7 +268,7 @@ export class Stage {
       const left = i > 0 && (mask >> (i - 1)) & 1, right = i < 3 && (mask >> i) & 1;
       return left && right ? 1 : left ? 2 : right ? 3 : 0;
     };
-    for (let k = Math.floor((s - 13) / MOD); k < (s + VIEW) / MOD; k++) {
+    for (let k = Math.floor((s - 13) / MOD); k < (s + END) / MOD; k++) {
       for (let f = 0; f < 4; f++) {
         const face = f as Face, mask = track.tracks(face, k);
         if (!mask) continue;
@@ -282,11 +298,11 @@ export class Stage {
   /** Cars from the nose back; m puts the nose at the origin looking along +z. Returns the first car as drawn. */
   private consist(m: THREE.Matrix4, cars: number, seed: number, lit: "head" | "tail" | "off"): THREE.Matrix4 {
     const step = new THREE.Matrix4().makeTranslation(0, 0, -15), at = m.clone();
-    const front = -m.elements[14], seen = shown(front); // its lights come on as the train itself comes out of the air
+    const front = -m.elements[14], seen = emerged(front); // its lights come on as the train itself comes out of the thing at the end of the track
     let first = m;
     for (let i = 0; i < cars; i++) {
       const far = -at.elements[14];
-      if (far < GONE[1] || i === 0) {
+      if (far < END || i === 0) {
         const car = bendRigid(at, -7);
         if (i === 0) first = car;
         this.pools.car.add(car, hash(seed + i), lit === "off" ? 0.25 : 1, 1, far);
@@ -319,7 +335,7 @@ export class Stage {
     };
     for (const o of track.obstacles) {
       const z = s - near(o, phase);
-      if (z < -VIEW || z > 40 + o.len) continue;
+      if (z < -END || z > 40 + o.len) continue;
       if (o.kind === "cross") { this.crossing(o, v, head); continue; }
       const m = this.on(o.face, laneU(o.lane), 0, z).clone();
       if (o.blown) this.blow(m, o, runner);
@@ -330,7 +346,7 @@ export class Stage {
           if (o.rate > 0) head(drawn);
           break;
         }
-        case "low": this.pools.low.add(m, hash(seed)); flareAt(this.pools.flare, bendRigid(m), 0, 1, 0.1, 2.2, 1, 0.35 * shown(-z)); break;
+        case "low": this.pools.low.add(m, hash(seed)); flareAt(this.pools.flare, bendRigid(m), 0, 1, 0.1, 2.2, 1, 0.35 * emerged(-z)); break;
         case "high": this.pools.high.add(m, hash(seed)); break;
         case "ramp": this.pools.ramp.add(m, hash(seed), 0.8 + 0.5 * Math.sin(time * 6)); break;
       }
@@ -390,16 +406,16 @@ export class Stage {
         const z = s - b.s;
         if (z < 1.5 && z > -150) this.pools.line.add(this.on(0, 0, 0, z), 0, (b.half ? 0.14 : 0.6 + 0.4 * kick) * grown(z, 150));
       }
-      let next = true;
+      let lead: number | undefined;
       for (const a of track.actions) {
         const z = s - a.s;
         if (z > 0.6 || z < -170) continue;
+        const next = a.s === (lead ??= a.s); // two moves asked for at once are both the next one
         const kind = a.input === "up" ? 0 : a.input === "down" ? 1 : 2, tone = [2, 3, 1][kind];
         this.on(a.face, laneU(a.lane), 1.25, z);
         const { x, y } = this.p, k = grown(z, 170);
         this.pools[`cue${kind}`].add(this.m.multiply(TURNED[a.input]).scale(this.size.setScalar(k)), 0, (next ? 1.25 + 0.8 * kick : 0.55) * k);
         light(x, y, z, next ? 5 : 3.4, tone, (next ? 0.3 + 0.3 * kick : 0.14) * k);
-        next = false;
       }
     }
     const n = UP[runner.face], x = runner.x + n[0] * 0.9, y = runner.y + n[1] * 0.9, ride = this.hero.ride;

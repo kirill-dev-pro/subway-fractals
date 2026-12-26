@@ -12,6 +12,14 @@ export const LIGHTS = 8;
 export const GONE: [number, number] = [VIEW - 80, VIEW];
 /** How much of a thing shows that far along the track. */
 export function shown(far: number) { const k = Math.min(1, Math.max(0, (far - GONE[0]) / (GONE[1] - GONE[0]))); return 1 - k * k * (3 - 2 * k); }
+/**
+ * The track ends sooner than the town. At `END` stands the thing the music comes from, and the rails,
+ * the fences and the trains come out of it: over the last `MELT` metres before it there is less and
+ * less of them, and its light is on them; past it nothing of the track is drawn.
+ */
+export const END = GONE[0] + 12, MELT = 44;
+/** How much of a thing on the track has come out of it that far along. */
+export function emerged(far: number) { const k = Math.min(1, Math.max(0, (END - far) / MELT)); return k * k * (3 - 2 * k); }
 
 /** Uniform objects shared by every material: set once a frame, seen by all. */
 export const U = {
@@ -24,6 +32,7 @@ export const U = {
   uAccent: { value: new THREE.Color() },
   uFog: { value: 1 / 145 },
   uFeet: { value: new THREE.Vector3() },
+  uHeart: { value: new THREE.Vector4(0, 0, -1, 0) }, // which way the thing at the end of the track lies from the eye, and how wide it looks
   uUp: { value: new THREE.Vector3(0, 1, 0) },
   uWave: { value: new THREE.Vector4(0, 0, 0, 0) }, // centre, radius
   uWavePower: { value: 0 },

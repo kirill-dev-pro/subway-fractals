@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { type Face, rollTo, turn } from "./frame";
-import { train, type Obstacle } from "./obstacle";
-import { CHARGE, type Input, Runner } from "./runner";
+import { high, LOW_H, low, train, type Obstacle } from "./obstacle";
+import { AIR, APEX, CHARGE, type Input, Runner, SLIDE } from "./runner";
 
 function run(track: (f: Face, s: number, lane: number) => boolean, obstacles: Obstacle[] = []) {
   const r = new Runner({ hasTrack: (f, lane, s) => track(f, s, lane), around: () => obstacles });
@@ -82,4 +82,50 @@ test("over a missing track to the nearest one", () => {
   const { r, go } = run((f, _s, lane) => lane === 1 || (f === 2 && lane === 2));
   go(1, "right"); // from the middle straight to the middle of the wall
   expect([r.face, r.lane, r.grounded, r.u]).toEqual([1, 1, true, 0]);
+});
+
+function quick(obstacles: Obstacle[] = []) {
+  const r = new Runner({ hasTrack: (f) => f === 0, around: () => obstacles, quick: true });
+  const go = (seconds: number, press?: Input) => { if (press) r.press(press); for (let i = 0; i < Math.round(seconds * 120) && !r.dead; i++) r.step(); return r; };
+  return { r, go };
+}
+
+test("a quick jump is up at once, sinks slowly and is down on the next beat", () => {
+  const { r, go } = quick();
+  go(0.5); go(2 / 120, "up");
+  expect(r.h).toBeGreaterThan(LOW_H); // over a barrier two steps after the key
+  go(0.1);
+  expect(r.h).toBeCloseTo(APEX, 1);
+  go(AIR / 2 - 0.1 - 2 / 120);
+  expect(r.h).toBeGreaterThan(APEX * 0.7); // half-way through she has lost little
+  let t = AIR / 2;
+  while (!r.grounded && t < 2) { r.step(); t += 1 / 120; }
+  expect(Math.abs(t - AIR)).toBeLessThan(2.5 / 120);
+});
+
+test("a quick move ends the one before it: a slide from the air, a jump from a slide, a jump from a jump", () => {
+  const { r, go } = quick();
+  go(0.2, "up"); go(0.05, "down");
+  expect([r.grounded, r.slide > 0, r.h]).toEqual([true, true, 0]);
+  go(0.05, "up");
+  expect([r.grounded, r.slide, r.h > 2]).toEqual([false, 0, true]);
+  go(0.4); const low = r.h;
+  go(0.1, "up");
+  expect(low).toBeLessThan(APEX * 0.8);
+  expect(r.h).toBeCloseTo(APEX, 1); // no higher than one jump
+  go(0.3, "up"); go(0.3, "up"); go(AIR + 0.05);
+  expect([r.grounded, r.face, r.dead]).toEqual([true, 0, false]); // and gravity stays where it is
+  go(0.02, "right");
+  expect(r.u).toBeGreaterThan(1); // a step aside is half made in two hundredths of a second
+  go(SLIDE + 0.02, "down");
+  expect(r.slide).toBe(0);
+});
+
+test("a quick runner passes a barrier she meets a fifth of a second after her move, early or late", () => {
+  for (const [make, key] of [[low, "up"], [high, "down"]] as const) for (const off of [-0.13, 0, 0.13]) {
+    const { r, go } = quick([make(1000, 0, 1)]);
+    while (r.s < 1000 - (0.2 - off) * 20.5) r.step();
+    go(1, key);
+    expect({ key, off, dead: r.dead }).toEqual({ key, off, dead: false });
+  }
 });

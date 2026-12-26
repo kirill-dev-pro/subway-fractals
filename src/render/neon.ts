@@ -3,7 +3,7 @@ import { type Music, PARTS } from "../music/score";
 import { BEAT } from "../sim/runner";
 import { Geo, type Mat, NEON, type P3 } from "./geo";
 import { SKY } from "./lit";
-import { bendRigid, GONE, PACK, screened, U } from "./shader";
+import { bendRigid, END, PACK, screened, U } from "./shader";
 
 /** The colours of the six parts, and white after them. */
 export const TONES = PARTS.map((p) => new THREE.Color(p.hex));
@@ -66,12 +66,8 @@ export function glow() {
   });
 }
 
-/**
- * It stands where the track is still all there, a little before the track begins to dissolve into the
- * sky: the rails run into its middle, trains come out from behind it, and when the shaft turns and it
- * swings aside, the track goes on past it. Further off than the track reaches, it hung in the air alone.
- */
-const FAR = GONE[0] + 12, SIZE = 41;
+/** It stands where the track ends (`END`): the rails run into its middle and nothing of them lies behind it. */
+const SIZE = 44;
 
 /**
  * Where the music comes from: at the end of the way the city folds in on itself. Blocks repeat round
@@ -116,11 +112,11 @@ export class Disc {
           vec3 col = vec3(0.0); float alpha = 0.0;
 
           // the carving: eight mirrored wedges round, shell inside shell to the middle, slowly coming out of it
-          float size = 0.3 + 0.014 * all + 0.012 * kick, k = 1.2732, e = 0.012;
+          float size = 0.28 + 0.013 * all + 0.011 * kick, k = 1.2732, e = 0.012;
           vec2 q = vec2(log(max(r, 1e-4) / size) * k + uTime * 0.035, a * k);
           float breath = 0.012 * sin(uTime * 0.45) + 0.022 * kick, h = carved(q, breath);
-          float edge = size * (0.9 + 0.12 * h);
-          if (r < edge + px) {
+          float edge = size * (0.9 + 0.12 * h), rim = edge * 1.45;
+          if (r < rim + px) {
             vec2 g = vec2(carved(q + vec2(e, 0.0), breath) - h, carved(q + vec2(0.0, e), breath) - h) / e, out_ = p / max(r, 1e-4);
             vec3 n = normalize(vec3(-(g.x * out_ + g.y * vec2(-out_.y, out_.x)) * 0.11, 1.0));
             float near = r / size, heart = 1.6 + 2.6 * kick + 1.6 * uNight;
@@ -132,12 +128,16 @@ export class Disc {
             col += uTones[part] * (exp(-uSince[part] * 4.0) * min(1.0, uLevel[part]) * 0.1 + uBurst[part] * 0.55) * h * h;
             col = mix(col, warm * (3.0 + 5.0 * kick), smoothstep(0.34, 0.0, near) * 0.9 + 0.1 * exp(-near * 3.0));
             col = mix(uGlow * 0.7, col, 0.35 + 0.65 * uFade);
-            alpha = smoothstep(edge + px, edge - px, r);
+            // and one more shell round it, thin as glass: the carving goes on, and the sky shows through
+            float shell = clamp((r - edge) / (rim - edge), 0.0, 1.0);
+            float glass = smoothstep(rim + px, rim - px, r) * (0.24 + 0.4 * smoothstep(0.1, 0.8, h)) * (1.0 - 0.35 * shell);
+            col = mix(col, uGlow * (0.5 + 0.6 * h), 0.35 * smoothstep(0.0, 0.25, shell));
+            alpha = max(smoothstep(edge + px, edge - px, r), glass);
           }
 
           // the rings of lights
           for (int j = 0; j < 6; j++) {
-            float rj = 0.5 + 0.082 * float(j) + 0.014 * all * (1.0 - float(j) / 9.0), d = r - rj;
+            float rj = 0.57 + 0.073 * float(j) + 0.013 * all * (1.0 - float(j) / 9.0), d = r - rj;
             if (abs(d) > 0.03) continue;
             float count = floor(64.0 + 20.0 * float(j)), cell = (a / 6.2832 + 0.5) * count + uTime * (mod(float(j), 2.0) - 0.5) * 0.35;
             float along = (fract(cell) - 0.5) * 6.2832 * rj / count, dot_ = length(vec2(along, d));
@@ -162,11 +162,13 @@ export class Disc {
     for (let i = 0; i < 7; i++) this.since[i] = Math.max(0, t - music.last[i]);
     for (let i = 0; i < 6; i++) { this.level[i] += (music.levels[i] - this.level[i]) * Math.min(1, dt * 4); this.burst[i] *= Math.exp(-dt * 2.2); }
     this.u.uHit.value *= Math.exp(-dt * 5);
-    this.u.uFade.value = Math.exp(-((FAR * fog) ** 1.25) * 0.8);
-    bendRigid(this.m.makeScale(SIZE, SIZE, 1).setPosition(0, 0, -FAR), 0, this.mesh.matrix, false, true);
+    this.u.uFade.value = Math.exp(-((END * fog) ** 1.25) * 0.8);
+    bendRigid(this.m.makeScale(SIZE, SIZE, 1).setPosition(0, 0, -END), 0, this.mesh.matrix, false, true);
     this.mesh.matrixWorld.copy(this.mesh.matrix);
   }
   took(tone: number) { this.burst[tone] = 1; }
+  /** Metres from its middle to the edge of its outer shell. */
+  get reach() { let all = 0; for (const l of this.level) all += l; return SIZE * (0.28 + 0.013 * all) * 1.02 * 1.45; }
   hit(on: boolean) { this.u.uHit.value = on ? 1 : -1; }
 }
 

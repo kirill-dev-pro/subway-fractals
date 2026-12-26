@@ -63,8 +63,8 @@ test("notes lie where the way goes: all are taken, and nearly all by a player wh
   expect(late).toBeGreaterThan(0.95);
 });
 
-test("a run by the beat: one deck, three moves, each on a line of the music, and a late player lives", () => {
-  let moves = 0, off = 0, dead = 0, close = 0;
+test("a run by the beat: one deck, three moves, each on a line of the music, and a player who is early or late lives", () => {
+  let moves = 0, off = 0, dead = 0, early = 0, loose = 0, close = 0, pairs = 0;
   for (let seed = 1; seed <= 30; seed++) {
     const { runner, seen, track } = play(seed, 5000, undefined, "beat"), r = mulberry(seed);
     expect({ seed, dead: runner.dead, stumbles: seen.stumbles, shifts: seen.shifts }).toEqual({ seed, dead: false, stumbles: 0, shifts: 0 });
@@ -72,13 +72,19 @@ test("a run by the beat: one deck, three moves, each on a line of the music, and
     const times = [...seen.moves.values()].sort((a, b) => a - b);
     for (const t of times) { moves++; if (Math.abs(t / HALF_BEAT - Math.round(t / HALF_BEAT)) * HALF_BEAT > DT * 1.01) off++; }
     for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] < HALF_BEAT * 1.5) close++;
+    pairs += track.actions.filter((a) => a.with).length;
     if (play(seed, 4000, () => r() * 0.1, "beat").runner.dead) dead++;
+    if (play(seed, 4000, () => -r() * 0.1, "beat").runner.dead) early++;
+    if (play(seed, 4000, () => (r() - 0.5) * 0.24, "beat").runner.dead) loose++;
   }
-  console.log({ moves, perKm: +(moves / 150).toFixed(1), off, close, dead });
+  console.log({ moves, perKm: +(moves / 150).toFixed(1), off, close, pairs, dead, early, loose });
   expect(off).toBe(0);
   expect(moves / 150).toBeGreaterThan(25);
-  expect(close).toBeGreaterThan(30); // quick steps aside, half a beat apart, do come
+  expect(close).toBeGreaterThan(30); // moves half a beat apart do come
+  expect(pairs).toBeGreaterThan(10); // and two at once
   expect(dead).toBeLessThanOrEqual(1);
+  expect(early).toBeLessThanOrEqual(1);
+  expect(loose).toBeLessThanOrEqual(1);
 });
 
 test("coins lie along the way: whoever runs it takes them all", () => {
