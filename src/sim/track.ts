@@ -28,7 +28,7 @@ const FILL_LAG = 290; // trains wait until the decks they come from are known
 const HOLE = 8;
 const REACH = 10; // modules drafted beyond the one whose end is being checked
 const SLACK = 0.13; // seconds a player may be early or late
-const NEAR = 0.2; // seconds past its line that a barrier stands in a run by the beat: the move is made there, not ahead of it
+const NEAR = 0.25; // seconds past its line that a barrier stands in a run by the beat: the move is made there, not ahead of it
 
 /**
  * An endless track. A ghost runs first and leaves a path that is known to be
@@ -62,8 +62,6 @@ export class Track implements Ground {
   private script: Move[] = ["run", "run", "lane", "run", "jump", "run", "slide", "run", "side", "run", "flip", "run", "lane", "siding"];
   private coinRun = { on: true, left: 10, at: 0 };
   private last: Move = "run";
-  /** In a run by the beat: the next move comes half a beat after the last. */
-  private tight = false;
   /** When the next note is due, in beats; how long the way has run straight; a note waiting for the way to run straight on. */
   private noteRun = { next: 5, steady: 0, held: null as { at: Sample; left: number } | null, count: 0, last: -1 };
   private wishes: { s: number; face: Face; lane: number; until?: number }[] = [];
@@ -179,8 +177,7 @@ export class Track implements Ground {
     const turning = this.turning(s + v) || this.turning(s);
     if (!move) {
       const w = (m: Move, n: number): [Move, number] => [m, this.last === m && m !== "lane" ? n * 0.3 : n];
-      // half a beat after a jump she is still over its barrier, and after a slide still under: the other of the two does not fit there
-      move = beat ? this.pick([w("lane", 3), w("jump", this.tight && this.last === "slide" ? 0 : 2), w("slide", this.tight && this.last === "jump" ? 0 : 1.7)]) : this.pick([
+      move = beat ? this.pick([w("lane", 3), w("jump", 2), w("slide", 1.7)]) : this.pick([
         w("run", turning ? 2 : 1.6 - hard), w("lane", 3), w("jump", 1.7), w("slide", 1.4),
         w("hop", turning ? 0 : 1), w("side", turning ? 0 : 1.8 + hard), w("flip", turning ? 0 : 1.3 + hard), w("siding", turning || s + 150 > this.nextTurn ? 0 : 2.4), w("ramp", turning ? 0 : 1),
       ]);
@@ -287,12 +284,11 @@ export class Track implements Ground {
       }
     }
     if (beat) {
-      // every move is asked for on a line of the music: four beats apart while it is being learnt, then two, one, and at last half a beat
-      const gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0, 0.6 - 2 * ease)], [2, 1.3 - 0.5 * ease], [1, 2.2 * ease], [0.5, Math.max(0, ease - 0.35) * (this.last === "lane" ? 1.6 : 0.9)]]);
-      this.tight = gap < 1;
+      // every move is asked for on a beat of the music: four beats apart while it is being learnt, then two, then one, and never closer
+      const gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0, 0.6 - 2 * ease)], [2, 1.3 - 0.5 * ease], [1, 2.2 * ease]]);
       while (g.t < at + gap * BEAT - 1e-9) this.walk();
       g.events.length = 0;
-      return this.sync(gap < 1 ? HALF_BEAT : BEAT);
+      return this.sync(BEAT);
     }
     this.settle();
     this.advance(v * (hint ? 1.1 : 0.45 - 0.15 * hard + this.rng() * 0.35));

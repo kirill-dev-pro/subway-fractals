@@ -24,9 +24,10 @@ export interface Ground {
   around(s: number): readonly Obstacle[];
   notesAround?(s: number): readonly Note[];
   /**
-   * Moves are made at once, and each one ends the one before it: a jump is at its height within a few
-   * hundredths of a second and sinks from there, a second jump or a slide can be made in the air, a
-   * step aside is over almost as it is asked for. Gravity does not turn in such a run.
+   * Moves are made at once, and each one ends the one before it: a jump is a low hop that clears a
+   * barrier within hundredths of a second, hangs and comes down on the next beat; a second jump or a
+   * slide can be made in the air, a step aside is over in a tenth of a second. Gravity does not turn
+   * in such a run.
    */
   quick?: boolean;
 }
@@ -45,7 +46,9 @@ export const CHARGE = 80;
 const NOTE_CHARGE = 12;
 const LANE_SPEED = 23;
 // a quick runner: metres a second aside, the time a jump takes to cover most of its height, and how fast a slide comes down from the air
-const DASH = 80, RISE = 0.018, SLAM = 70;
+const DASH = 45, RISE = 0.035, SLAM = 70;
+/** How high a quick jump goes: over a barrier and little more. She draws her legs up; she does not fly. */
+export const HOP = 1.3;
 const HALF = 0.4;
 const STEP = 0.75;
 
@@ -80,8 +83,9 @@ export class Runner {
   private rise = 0;
   private base = 0;
   private aloft = 0;
-  /** What pulls her down: less than gravity while a quick jump sinks, so that it lasts a beat all the same. */
-  private pull = GRAVITY;
+  /** A quick jump on its way down: how fast its fall quickens, and seconds since its top. It hangs, then comes down. */
+  private drop = 0;
+  private sunk = 0;
 
   constructor(private ground: Ground, private ghost = false) {}
 
@@ -108,7 +112,7 @@ export class Runner {
         // from wherever she is, running, sliding or in the air, to the height of a jump over what is under her
         const floor = this.grounded || this.coyote > 0 ? this.h : this.surface(this.ground.around(this.s));
         this.base = floor > -1 ? floor : this.h;
-        this.rise = Math.max(0, this.base + APEX - this.h);
+        this.rise = Math.max(0, this.base + HOP - this.h);
         this.aloft = 0;
         this.grounded = false;
         if (this.rise <= 0) this.sink(DT);
@@ -130,7 +134,7 @@ export class Runner {
     if (i === "down") {
       if (this.quick) {
         // the slide begins now; from the air she is on the ground a moment later
-        if (!this.grounded) { this.rise = 0; this.pull = GRAVITY; this.vh = -SLAM; }
+        if (!this.grounded) { this.rise = this.drop = 0; this.vh = -SLAM; }
         this.slide = SLIDE;
         this.events.push({ type: "slide" });
         return true;
@@ -155,11 +159,15 @@ export class Runner {
     return true;
   }
 
-  /** From the top of a quick jump she sinks so as to be down a jump's time after she left the ground: on the next beat. */
+  /**
+   * From the top of a quick jump she comes down a jump's time after she left the ground: on the next
+   * beat. Her fall quickens from nothing, so half-way there she has lost an eighth of her height.
+   */
   private sink(dt: number) {
     const left = Math.max(0.2, AIR - this.aloft);
     this.vh = 0;
-    this.pull = Math.max(1, (2 * (this.h - this.base)) / (left * (left + dt)));
+    this.sunk = 0;
+    this.drop = Math.max(1, (6 * (this.h - this.base)) / (left * (left + dt) * (left + 2 * dt)));
   }
 
   /** Gravity turns by a quarter to a side, or flips over. */
@@ -203,8 +211,7 @@ export class Runner {
     this.shifted = true;
     this.slide = 0;
     this.coyote = 0;
-    this.rise = 0;
-    this.pull = GRAVITY;
+    this.rise = this.drop = 0;
     this.mult = Math.min(9, this.mult + 1);
     this.multT = 7;
     this.events.push({ type: "shift", by });
@@ -235,23 +242,23 @@ export class Runner {
     const floor = this.surface(near);
     if (this.grounded) {
       if (floor > this.h - 0.35) this.h = Math.max(floor, 0);
-      else { this.grounded = false; this.vh = 0; this.coyote = 0.1; this.pull = GRAVITY; }
+      else { this.grounded = false; this.vh = 0; this.coyote = 0.1; this.drop = 0; }
     }
     if (!this.grounded && this.rise > 0) {
       // most of the way up in the first hundredths of a second, the rest more and more slowly
-      const by = Math.min(this.rise, Math.max(this.rise * (1 - Math.exp(-dt / RISE)), 6 * dt));
+      const by = Math.min(this.rise, Math.max(this.rise * (1 - Math.exp(-dt / RISE)), 3 * dt));
       this.h += by;
       this.rise -= by;
       this.vh = by / dt;
       this.aloft += dt;
       if (this.rise <= 0) this.sink(dt);
     } else if (!this.grounded) {
-      this.vh -= this.pull * dt;
+      this.vh -= (this.drop ? this.drop * (this.sunk += dt) : GRAVITY) * dt;
       this.h += this.vh * dt;
       if (this.vh <= 0 && this.h <= floor && h0 >= floor - STEP) {
         this.h = floor;
         this.vh = 0;
-        this.pull = GRAVITY;
+        this.drop = 0;
         this.grounded = true;
         this.shifted = false;
         this.events.push({ type: "land" });
@@ -303,7 +310,7 @@ export class Runner {
       if (top <= this.h + (this.vh <= 0 ? STEP : 0.1)) continue; // standing on it
       if (!overlaps(this.rect(u0, h0), r)) {
         if (overlaps(this.rect(this.u, h0), r)) { this.bounce(u0); if (this.dead) return; continue; }
-        if (this.vh > 0) { this.h = h0; this.vh = 0; this.rise = 0; this.pull = GRAVITY; continue; } // a bump of the head
+        if (this.vh > 0) { this.h = h0; this.vh = 0; this.rise = this.drop = 0; continue; } // a bump of the head
       }
       return this.fail("crash");
     }

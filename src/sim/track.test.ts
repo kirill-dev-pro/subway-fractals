@@ -71,7 +71,7 @@ test("a run by the beat: one deck, three moves, each on a line of the music, and
     expect(track.notes.length).toBe(0);
     const times = [...seen.moves.values()].sort((a, b) => a - b);
     for (const t of times) { moves++; if (Math.abs(t / HALF_BEAT - Math.round(t / HALF_BEAT)) * HALF_BEAT > DT * 1.01) off++; }
-    for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] < HALF_BEAT * 1.5) close++;
+    for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] < HALF_BEAT * 1.9) close++;
     pairs += track.actions.filter((a) => a.with).length;
     if (play(seed, 4000, () => r() * 0.1, "beat").runner.dead) dead++;
     if (play(seed, 4000, () => -r() * 0.1, "beat").runner.dead) early++;
@@ -80,8 +80,8 @@ test("a run by the beat: one deck, three moves, each on a line of the music, and
   console.log({ moves, perKm: +(moves / 150).toFixed(1), off, close, pairs, dead, early, loose });
   expect(off).toBe(0);
   expect(moves / 150).toBeGreaterThan(25);
-  expect(close).toBeGreaterThan(30); // moves half a beat apart do come
-  expect(pairs).toBeGreaterThan(10); // and two at once
+  expect(close).toBe(0); // no two moves closer than a beat
+  expect(pairs).toBeGreaterThan(10); // but two at once do come
   expect(dead).toBeLessThanOrEqual(1);
   expect(early).toBeLessThanOrEqual(1);
   expect(loose).toBeLessThanOrEqual(1);

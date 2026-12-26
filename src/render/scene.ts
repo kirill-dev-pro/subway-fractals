@@ -93,7 +93,7 @@ export class Stage {
   }
   /** The runner made a move: in time or not. */
   beat(on: boolean) { this.world.disc.hit(on); if (on) this.pulse = Math.max(this.pulse, 0.16); else this.shake = Math.max(this.shake, 0.3); }
-  /** A quick move was made. It is over at once; what is seen after it is its inertia: she is stretched by a jump and pressed down by a slide. */
+  /** A quick move was made. It is over at once; what is seen after it is its inertia: she is stretched a little by a jump and pressed down by a slide. */
   moved(kind: "jump" | "slide") { this.pop = kind === "jump" ? 1 : -1; }
   /** A note was picked up. */
   took(tone: number) { this.world.disc.took(tone); this.bursts.push({ tone, age: 0 }); this.pulse = Math.max(this.pulse, 0.4); this.tone = tone; }
@@ -182,11 +182,12 @@ export class Stage {
     this.rollV += ((this.rollTo - this.roll) * k - this.rollV * c) * dt;
     this.roll += this.rollV * dt;
     // follows the runner, hops only partly, and hangs over their head whichever way that is
-    // a quick jump is at its height at once: the eye rises after it, not with it
-    this.hop += (Math.max(-1, runner.h) - this.hop) * (runner.quick && !runner.dead ? ease(7, dt) : 1);
-    const u = runner.u * 0.8, hop = this.hop, h = (hop < 2.4 ? hop * 0.72 : hop - 0.67) - H;
+    // quick moves are over in a moment: the eye goes less than half the way with them, and takes its time
+    const quick = runner.quick && !runner.dead;
+    this.hop += (Math.max(-1, runner.h) - this.hop) * (quick ? ease(7, dt) : 1);
+    const u = runner.u * (quick ? 0.4 : 0.8), hop = this.hop, h = (hop < 2.4 ? hop * (quick ? 0.3 : 0.72) : hop - 0.67) - H;
     const tx = r[0] * u + n[0] * h, ty = r[1] * u + n[1] * h;
-    const e = ease(runner.dead ? 2 : 17, dt);
+    const e = ease(runner.dead ? 2 : quick ? 8 : 17, dt);
     this.camPos.x += (tx - this.camPos.x) * e;
     this.camPos.y += (ty - this.camPos.y) * e;
     const up = new THREE.Vector3(-Math.sin(this.roll), Math.cos(this.roll), 0);
@@ -219,10 +220,10 @@ export class Stage {
     const { runner } = v, hero = this.hero, root = hero.figure, n = UP[runner.face], across = RIGHT[runner.face];
     // upright on the screen at all times: it is the world that turns
     const turning = Math.abs(this.rollTo - this.roll) > 0.5;
-    const pose: Pose = runner.dead ? "fall" : runner.slide > 0 ? "slide" : runner.grounded ? "run" : turning ? "turn" : "air";
+    const pose: Pose = runner.dead ? "fall" : runner.slide > 0 ? "slide" : runner.grounded ? "run" : turning ? "turn" : runner.quick ? "tuck" : "air";
     let lean = (laneU(runner.lane) - runner.u) * -0.075 * (1 + 1.3 * hero.ride);
     if (runner.quick) { // a quick step aside is over in a moment: she leans into it at once and comes upright after it
-      this.tilt += (lean - this.tilt) * ease(Math.abs(lean) > Math.abs(this.tilt) ? 60 : 9, dt);
+      this.tilt += (lean - this.tilt) * ease(Math.abs(lean) > Math.abs(this.tilt) ? 22 : 8, dt);
       lean = this.tilt;
     }
     this.pop *= Math.exp(-dt * 9);
@@ -237,7 +238,7 @@ export class Stage {
     root.position.set(runner.x + n[0] * mid, runner.y + n[1] * mid, 0).add(off).add(this.fall);
     root.quaternion.copy(q);
     const pop = runner.dead ? 0 : this.pop;
-    root.scale.set(1.05 * (1 - 0.07 * pop), 1.05 * (1 + (pop > 0 ? 0.16 : 0.1) * pop), 1.05);
+    root.scale.set(1.05 * (1 - 0.04 * pop), 1.05 * (1 + (pop > 0 ? 0.06 : 0.1) * pop), 1.05);
     const since = (i: number) => Math.max(0, v.t - v.music.last[i]), board = runner.charge >= CHARGE && !runner.dead;
     hero.update({
       dt, time, pose, quick: runner.quick, step: v.t / BEAT, board, dead: runner.dead, up: this.up.set(-Math.sin(this.roll), Math.cos(this.roll), 0),

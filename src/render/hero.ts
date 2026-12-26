@@ -5,7 +5,8 @@ import { LIT } from "./lit";
 import { TONES } from "./neon";
 import { LIGHTS, PACK } from "./shader";
 
-export type Pose = "run" | "air" | "slide" | "turn" | "fall";
+/** `tuck` is the hop of a quick runner: her legs drawn up under her, herself hardly higher than she ran. */
+export type Pose = "run" | "air" | "tuck" | "slide" | "turn" | "fall";
 
 /** What a surface of hers is, for the light: cloth, skin, hair, something that shines, and what is painted flat. */
 const CLOTH = 0, SKIN = 1, HAIR = 2, GLOSS = 3, FLAT = 4;
@@ -339,7 +340,7 @@ export class Hero {
   private was = Array.from({ length: LINKS + 1 }, () => new THREE.Vector3());
   private hung = false;
   private away = 9; // seconds since the board left her
-  private blend: Record<Pose, number> = { run: 1, air: 0, slide: 0, turn: 0, fall: 0 };
+  private blend: Record<Pose, number> = { run: 1, air: 0, tuck: 0, slide: 0, turn: 0, fall: 0 };
 
   constructor(material: (fx: THREE.Vector3) => THREE.Material) {
     const mat = material(this.fx), mesh = (g: THREE.BufferGeometry, m = mat) => new THREE.Mesh(g, m);
@@ -380,35 +381,36 @@ export class Hero {
     if (this.ride > 0.5 && !o.board) this.away = 0;
     this.away += dt;
     this.ride += ((o.board ? 1 : 0) - this.ride) * Math.min(1, dt * (o.board ? 5 : 10));
-    const r = this.ride, run = B.run * (1 - r), surf = B.run * r, air = B.air * (1 - r), hop = B.air * r, slide = B.slide * (1 - r), duck = B.slide * r, turn = B.turn, fall = B.fall, on = surf + hop + duck;
+    const r = this.ride, run = B.run * (1 - r), surf = B.run * r, air = B.air * (1 - r), tuck = B.tuck * (1 - r), hop = (B.air + B.tuck) * r, slide = B.slide * (1 - r), duck = B.slide * r, turn = B.turn, fall = B.fall, on = surf + hop + duck;
     const u = o.step, swing = cos(2 * Math.PI * (u - 0.86)), sway = sin(time * 2.3), high = rise(u); // `swing`: one when the left leg is furthest ahead
 
     this.hover = 0.2 + 0.03 * sin(time * 3.1);
 
     // running, her hips turn with the leg that leads and her shoulders against them; her head stays on the way ahead
     const lean = 0.13;
-    this.hips.rotation.set(-lean * run + slide * 1.15 - turn * 0.5 + fall * 0.4 - 0.05 * surf - 0.15 * hop - 0.25 * duck, -run * 0.15 * swing + on * (1.3 + 0.05 * sway), run * 0.045 * sin(2 * Math.PI * (u - 0.1)));
-    this.chest.rotation.set(-0.17 * run + slide * 0.12 - turn * 0.5 - air * 0.05 - surf * 0.2 - hop * 0.4 - duck * 0.8, run * 0.36 * swing - on * 0.42, on * 0.06 * sway - run * 0.03 * sin(2 * Math.PI * (u - 0.1)));
-    this.head.rotation.set(0.24 * run - slide * 0.9 + turn * 0.3 + surf * 0.12 + hop * 0.2 + duck * 0.5, -run * 0.2 * swing - on * 0.8, 0);
+    this.hips.rotation.set(-lean * run + slide * 1.15 - turn * 0.5 + fall * 0.4 - 0.12 * tuck - 0.05 * surf - 0.15 * hop - 0.25 * duck, -run * 0.15 * swing + on * (1.3 + 0.05 * sway), run * 0.045 * sin(2 * Math.PI * (u - 0.1)));
+    this.chest.rotation.set(-0.17 * run + slide * 0.12 - turn * 0.5 - air * 0.05 - tuck * 0.3 - surf * 0.2 - hop * 0.4 - duck * 0.8, run * 0.36 * swing - on * 0.42, on * 0.06 * sway - run * 0.03 * sin(2 * Math.PI * (u - 0.1)));
+    this.head.rotation.set(0.24 * run - slide * 0.9 + turn * 0.3 + tuck * 0.3 + surf * 0.12 + hop * 0.2 + duck * 0.5, -run * 0.2 * swing - on * 0.8, 0);
     let reach = 0; // how far below her hips her feet are
     [-1, 1].forEach((side, i) => {
       const leg = this.legs[i], arm = this.arms[i], flail = sin(time * 13 + i * 2.4), ui = u + i * 0.5, back = i ? -swing : swing; // `back`: one when this side's arm is furthest behind her
       // the foot goes where a runner's goes, and the leg bends to reach it; her lean is taken out, the leg hangs from tilted hips
       const [thigh, bend] = legTo(stride(ui, 0), high - 0.03 - SOLE - stride(ui, 1));
-      const hip = run * (thigh + lean) + air * (i ? 1.25 : -0.35) + slide * (i ? 0.55 : 0.15) + turn * (i ? 1.9 : 1.5) + fall * flail * 0.9 + surf * 0.55 + hop * 1.15 + duck * 1.5;
-      const knee = run * bend - (air * (i ? 1.5 : 0.7) + slide * (i ? 1.1 : 0.1) + turn * 2 + fall * (0.8 + flail * 0.4) + surf * 1.05 + hop * 1.9 + duck * 2.35);
-      const apart = side * (on * 0.34 + fall * 0.3 + air * 0.05);
+      const hip = run * (thigh + lean) + air * (i ? 1.25 : -0.35) + tuck * (i ? 1.6 : 1.35) + slide * (i ? 0.55 : 0.15) + turn * (i ? 1.9 : 1.5) + fall * flail * 0.9 + surf * 0.55 + hop * 1.15 + duck * 1.5;
+      const knee = run * bend - (air * (i ? 1.5 : 0.7) + tuck * (i ? 2.3 : 2.05) + slide * (i ? 1.1 : 0.1) + turn * 2 + fall * (0.8 + flail * 0.4) + surf * 1.05 + hop * 1.9 + duck * 2.35);
+      const apart = side * (on * 0.34 + fall * 0.3 + air * 0.05 + tuck * 0.07);
       leg.upper.rotation.set(hip, 0, apart);
       leg.lower.rotation.x = knee;
       // on the board her soles lie flat on it; running, the foot rolls from heel to toe
-      leg.end.rotation.set(mix(run * (stride(ui, 2) - thigh - bend) + air * 0.45 + fall * 0.5, -(hip + knee), r), 0, -apart * r);
+      leg.end.rotation.set(mix(run * (stride(ui, 2) - thigh - bend) + air * 0.45 + tuck * 0.35 + fall * 0.5, -(hip + knee), r), 0, -apart * r);
       reach = Math.max(reach, (THIGH * cos(hip) + SHIN * cos(hip + knee)) * cos(apart) + SOLE);
       const front = i ? 1 : 0;
-      arm.upper.rotation.x = run * (-0.95 * back - 0.12) + air * (i ? -1.1 : 0.7) - slide * (i ? 1.1 : 0.2) + turn * 1.1 + fall * (2.6 + flail) + surf * (front ? 0.3 : -0.25) + hop * (front ? 0.85 : -0.5) + duck * 0.5;
-      arm.upper.rotation.z = side * ((0.1 + 0.1 * back) * run + 0.75 * air + 0.55 * slide + 0.35 * turn + 0.9 * fall + surf * (1.05 + 0.1 * sway * side) + hop * (front ? 0.5 : 1.3) + duck * 0.6);
-      arm.lower.rotation.x = run * (1.6 - 0.45 * back) + air * 0.6 + slide * 0.4 + turn * 1.7 + fall * 0.3 + surf * 0.35 + hop * 0.5 + duck * 0.9;
+      arm.upper.rotation.x = run * (-0.95 * back - 0.12) + air * (i ? -1.1 : 0.7) + tuck * (i ? 0.45 : 0.25) - slide * (i ? 1.1 : 0.2) + turn * 1.1 + fall * (2.6 + flail) + surf * (front ? 0.3 : -0.25) + hop * (front ? 0.85 : -0.5) + duck * 0.5;
+      arm.upper.rotation.z = side * ((0.1 + 0.1 * back) * run + 0.75 * air + 0.5 * tuck + 0.55 * slide + 0.35 * turn + 0.9 * fall + surf * (1.05 + 0.1 * sway * side) + hop * (front ? 0.5 : 1.3) + duck * 0.6);
+      arm.lower.rotation.x = run * (1.6 - 0.45 * back) + air * 0.6 + tuck * 1.1 + slide * 0.4 + turn * 1.7 + fall * 0.3 + surf * 0.35 + hop * 0.5 + duck * 0.9;
     });
-    const afoot = HIP + run * (high - HIP) - slide * 0.6 + turn * 0.02;
+    // in a tuck her feet are where the run has them and her hips just over them: it is her legs that go up, not she
+    const afoot = mix(HIP + run * (high - HIP) - slide * 0.6 + turn * 0.02, reach, tuck);
     this.hips.position.set(0, mix(afoot, this.hover + reach, r), slide * 0.1);
 
     // the board comes in from behind and slides under her; when it has saved her it shoots away
