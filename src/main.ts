@@ -350,8 +350,7 @@ view.addEventListener("pointermove", (e) => {
   const dx = e.clientX - from.x, dy = e.clientY - from.y, ax = Math.abs(dx), ay = Math.abs(dy);
   if (Math.max(ax, ay) < 26) return;
   const aside: Input = dx > 0 ? "right" : "left", along: Input = dy > 0 ? "down" : "up";
-  // one swipe, one move; where moves are quick a swipe to a corner is two at once
-  if (runner.quick && Math.min(ax, ay) > 0.6 * Math.max(ax, ay)) { press(aside); press(along); } else press(ax > ay ? aside : along);
+  press(ax > ay ? aside : along); // one swipe, one move
   from = null;
 });
 window.addEventListener("pointerup", () => { from = null; });

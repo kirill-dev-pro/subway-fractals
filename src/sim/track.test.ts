@@ -64,7 +64,7 @@ test("notes lie where the way goes: all are taken, and nearly all by a player wh
 });
 
 test("a run by the beat: one deck, three moves, each on a line of the music, and a player who is early or late lives", () => {
-  let moves = 0, off = 0, dead = 0, early = 0, loose = 0, close = 0, pairs = 0;
+  let moves = 0, off = 0, dead = 0, early = 0, loose = 0, close = 0, uneven = 0;
   for (let seed = 1; seed <= 30; seed++) {
     const { runner, seen, track } = play(seed, 5000, undefined, "beat"), r = mulberry(seed);
     expect({ seed, dead: runner.dead, stumbles: seen.stumbles, shifts: seen.shifts }).toEqual({ seed, dead: false, stumbles: 0, shifts: 0 });
@@ -72,16 +72,16 @@ test("a run by the beat: one deck, three moves, each on a line of the music, and
     const times = [...seen.moves.values()].sort((a, b) => a - b);
     for (const t of times) { moves++; if (Math.abs(t / HALF_BEAT - Math.round(t / HALF_BEAT)) * HALF_BEAT > DT * 1.01) off++; }
     for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] < HALF_BEAT * 3.9) close++;
-    pairs += track.actions.filter((a) => a.with).length;
+    for (let i = 1; i < track.actions.length; i++) { const a = track.actions[i], gap = (a.t - track.actions[i - 1].t) / (2 * HALF_BEAT); if (a.s > 900 && Math.abs(gap - 2) > 0.01) uneven++; }
     if (play(seed, 4000, () => r() * 0.1, "beat").runner.dead) dead++;
     if (play(seed, 4000, () => -r() * 0.1, "beat").runner.dead) early++;
     if (play(seed, 4000, () => (r() - 0.5) * 0.24, "beat").runner.dead) loose++;
   }
-  console.log({ moves, perKm: +(moves / 150).toFixed(1), off, close, pairs, dead, early, loose });
+  console.log({ moves, perKm: +(moves / 150).toFixed(1), off, close, uneven, dead, early, loose });
   expect(off).toBe(0);
   expect(moves / 150).toBeGreaterThan(18);
   expect(close).toBe(0); // no two moves closer than two beats
-  expect(pairs).toBeGreaterThan(10); // but two at once do come
+  expect(uneven).toBe(0); // and past the start they come one at a time, every second beat
   expect(dead).toBeLessThanOrEqual(1);
   expect(early).toBeLessThanOrEqual(1);
   expect(loose).toBeLessThanOrEqual(1);

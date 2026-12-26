@@ -10,7 +10,7 @@ import { AIR, BEAT, COIN, type Ground, HALF_BEAT, type Input, type Note, Runner,
 export type Mode = "notes" | "coins" | "beat";
 
 interface Sample { s: number; face: Face; rect: Rect; x: number; y: number }
-export interface Action { s: number; t: number; input: Input; face: Face; lane: number; hint?: Hint; /** Made together with the one before it. */ with?: boolean }
+export interface Action { s: number; t: number; input: Input; face: Face; lane: number; hint?: Hint }
 export type Hint = "lane" | "jump" | "slide" | "side" | "flip";
 type Move = "siding" | "run" | "lane" | "jump" | "slide" | "hop" | "side" | "flip" | "ramp";
 
@@ -155,15 +155,15 @@ export class Track implements Ground {
     g.events.length = 0;
   }
 
-  private press(input: Input, hint?: Hint, also = false) {
-    this.actions.push({ s: this.ghost.s, t: this.ghost.t, input, face: this.ghost.face, lane: this.ghost.lane, hint, with: also || undefined });
+  private press(input: Input, hint?: Hint) {
+    this.actions.push({ s: this.ghost.s, t: this.ghost.t, input, face: this.ghost.face, lane: this.ghost.lane, hint });
     this.ghost.press(input);
   }
 
   private settle() { while (!this.ghost.grounded) this.advance(1); }
 
   private plan() {
-    const g = this.ghost, s = g.s, v = speedAt(s), hard = Math.min(1, s / 8000), beat = this.mode === "beat", ease = Math.min(1, s / 2600);
+    const g = this.ghost, s = g.s, v = speedAt(s), hard = Math.min(1, s / 8000), beat = this.mode === "beat";
     const hint = this.script.length > 0;
     let move = this.script.shift();
     if (hint && !this.script.length) this.nextTurn = s + 150;
@@ -191,13 +191,6 @@ export class Track implements Ground {
         const from = g.lane;
         this.wishes.push({ s: s + v * 0.36, face: g.face, lane: from });
         this.press(by > 0 ? "right" : "left", hint ? "lane" : undefined);
-        if (beat && !hint && this.rng() < 0.4 * Math.max(0, ease - 0.25)) {
-          // two moves at once: a train on her own track, and a barrier across the other two
-          const also = this.rng() < 0.55 ? "jump" : "slide";
-          for (const l of [0, 1, 2]) if (l !== from) this.obstacles.push((also === "jump" ? Ob.low : Ob.high)(s + v * NEAR, g.face, l));
-          this.press(also === "jump" ? "up" : "down", undefined, true);
-          this.last = also;
-        }
         this.advance(v * 0.3);
         break;
       }
@@ -284,11 +277,12 @@ export class Track implements Ground {
       }
     }
     if (beat) {
-      // every move is asked for on a beat of the music: four beats apart at first, then mostly two, and never closer than two
-      const gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0.25, 1 - ease)], [2, 0.3 + ease]]);
-      while (g.t < at + gap * BEAT - 1e-9) this.walk();
+      // every move is asked for on a beat of the music, one at a time: the first few four beats apart, and from then on
+      // every second beat, evenly, to the end. The line is counted in whole beats, so that no step of the ghost is carried over
+      const line = (Math.round(at / BEAT) + (hint && this.script.length > 3 ? 4 : 2)) * BEAT;
+      while (g.t < line - 1e-9) this.walk();
       g.events.length = 0;
-      return this.sync(BEAT);
+      return;
     }
     this.settle();
     this.advance(v * (hint ? 1.1 : 0.45 - 0.15 * hard + this.rng() * 0.35));
@@ -537,7 +531,9 @@ export class Track implements Ground {
   }
 
   private hitsPath(o: Obstacle) {
-    const slack = SLACK * speedAt(o.m) + 0.35;
+    // in a run by the beat she changes tracks at once, right behind a train: one that comes on closes with a player who is
+    // early or late faster than the ground does
+    const slack = SLACK * speedAt(o.m) * (this.mode === "beat" && o.kind === "train" ? 1 + Math.max(0, o.rate) : 1) + 0.35;
     const end = o.m + (o.kind === "train" ? o.len / (1 + o.rate) : o.len) + slack * 3;
     const touches = (path: Sample[]) => {
       for (let i = this.index(o.m - slack * 3, path); i < path.length && path[i].s < end; i++) {
