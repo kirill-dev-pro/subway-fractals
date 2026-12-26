@@ -1,10 +1,10 @@
 import * as THREE from "three";
 import { mulberry } from "../../sim/frame";
-import { LAMP, STRIP } from "../geo";
+import { coarse, LAMP, STRIP } from "../geo";
 import { Hero, type Outfit } from "../hero";
 import { LIT, SKY, VERT_LIT } from "../lit";
 import { flareAt, hash, mod, parts, PERIOD, Pool, type World } from "../pool";
-import { beam, bend, bendRigid, flare, LIGHTS, stains, U } from "../shader";
+import { beam, behind, bend, bendRigid, DOME_VERT, flare, LIGHTS, stains, U } from "../shader";
 import { cone } from "./tunnel";
 import { bird, cloud, dye, island, petal, sails, viaduct, WIND_KIT } from "./wind-geo";
 
@@ -65,6 +65,7 @@ void main() {
     vec3 L = uLPos[i].xyz - vP; float d = length(L); L /= d;
     float f = clamp(1.0 - d / uLPos[i].w, 0.0, 1.0), att = f * f / (1.0 + d * d * 0.018);
     if (uLDir[i].w > 0.5) att *= smoothstep(0.86, 0.97, dot(-L, uLDir[i].xyz)) * 1.6;
+    if (att <= 0.0) continue;
     col += alb * uLCol[i] * vec3(1.0, 0.85, 0.6) * att * smoothstep(-0.1, 0.3, dot(n, L)) * lamps;
   }
   col *= 1.0 - 0.5 * footprint();
@@ -181,18 +182,22 @@ export class Wind implements World {
 
   constructor() {
     const sky = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthTest: false, depthWrite: false, uniforms: uniforms(), fragmentShader: HEAVEN,
-      vertexShader: "varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0); }",
+      side: THREE.BackSide, depthWrite: false, uniforms: uniforms(), fragmentShader: HEAVEN, vertexShader: DOME_VERT,
     }));
-    sky.renderOrder = -1; sky.frustumCulled = false; sky.userData.air = true;
-    this.group.add(sky, this.hero.root);
-    const rigid = paint(false), far = (g: THREE.BufferGeometry, cap: number) => new Pool(this.group, g, rigid, cap);
+    sky.userData.air = true;
+    this.group.add(behind(sky), this.hero.root);
+    const rigid = paint(false), far = (g: THREE.BufferGeometry, cap: number) => { const p = new Pool(this.group, g, rigid, cap); p.cull = true; return p; };
     this.pools = {
-      ...parts(this.group, WIND_KIT, paint, 500),
-      island0: far(island(0), 120), island1: far(island(1), 120), island2: far(island(2), 120), island3: far(island(3), 120), sails: far(sails(), 120),
-      cloud0: far(cloud(0), 40), cloud1: far(cloud(1), 40), cloud2: far(cloud(2), 40), viaduct: far(viaduct(), 260), bird: far(bird(), 80), petal: far(petal(), 200),
+      ...parts(this.group, WIND_KIT, paint, 500, { strip: 0.08, rim: 0.08, rimLamp: 0.08, joint0: 0.08, joint1: 0.08, joint2: 0.08 }),
+      sails: far(sails(), 120), viaduct: far(viaduct(), 260), bird: far(bird(), 80), petal: far(petal(), 200),
       beam: new Pool(this.group, cone(), beam(), 160), flare: new Pool(this.group, new THREE.PlaneGeometry(1, 1), flare(), 900),
     };
+    // land and clouds are drawn plainer the smaller they look
+    for (let v = 0; v < 4; v++) {
+      const near = (this.pools[`island${v}`] = far(island(v), 120)), mid = (this.pools[`island${v}Far`] = near.plain(coarse(() => island(v)), 0.16));
+      this.pools[`island${v}Tiny`] = mid.plain(coarse(() => island(v), 2), 0.05);
+    }
+    for (let v = 0; v < 3; v++) this.pools[`cloud${v}Far`] = (this.pools[`cloud${v}`] = far(cloud(v), 40)).plain(coarse(() => cloud(v)), 0.2);
     this.pools.beam.mesh.renderOrder = 2;
     this.pools.flare.mesh.renderOrder = 3;
 
@@ -228,7 +233,7 @@ export class Wind implements World {
     const z = mod(f.z + s, PERIOD) - PERIOD + 70;
     const m = new THREE.Matrix4().makeRotationZ(roll).multiply(new THREE.Matrix4().makeRotationY(f.seed * 6.283));
     size *= Math.min(1, (z + PERIOD - 70) / 45); // grows out of the haze
-    return bendRigid(m.scale(new THREE.Vector3().setScalar(Math.max(0.001, size))).setPosition(f.x, f.y, z), 0, m, true);
+    return bendRigid(m.scale(new THREE.Vector3().setScalar(Math.max(0.001, size))).setPosition(f.x, f.y, z), 0, m, true, true);
   }
 
   scenery(s: number, time: number, _dt: number, roll: number) {

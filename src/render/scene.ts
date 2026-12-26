@@ -5,11 +5,13 @@ import { CHARGE, type Runner } from "../sim/runner";
 import { type Track, TURN_LEN, VIEW } from "../sim/track";
 import type { Pose } from "./hero";
 import { Shadow, SKY } from "./lit";
-import { ease, flareAt, type Grade, hash, type World } from "./pool";
+import { ease, flareAt, type Grade, hash, Pool, type World } from "./pool";
 import { Post } from "./post";
+import { LITE } from "./quality";
 import { bend, bendRigid, LIGHTS, U } from "./shader";
 import { Tunnel } from "./worlds/tunnel";
 
+const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
 const FACE_Q = [0, 1, 2, 3].map((f) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), (f * Math.PI) / 2));
 const Z = new THREE.Vector3(0, 0, 1);
 
@@ -58,7 +60,7 @@ export class Stage {
   /** Gives up sharpness before it gives up smoothness. */
   private pace(dt: number) {
     this.slow += ((dt > 1 / 45 ? 1 : 0) - this.slow) * 0.02;
-    if (this.slow > 0.6 && this.quality > 0.5) { this.quality -= 0.15; this.slow = 0; this.resize(); }
+    if (this.slow > 0.6 && this.quality > 0.7) { this.quality -= 0.12; this.slow = 0; this.resize(); } // never so far that pixels show
   }
 
   /** A world is built when it is first asked for; until then the old one stays. */
@@ -118,6 +120,8 @@ export class Stage {
     else U.uTurn.value.x = -900;
 
     this.placeCamera(v, dt, time);
+    Pool.eye.copy(this.camera.position);
+    Pool.view.setFromProjectionMatrix(this.m.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
     this.placeHero(v, dt, time);
     this.waveAge += dt;
     U.uWave.value.w = this.waveAge * 85;
@@ -355,13 +359,14 @@ export class Stage {
   private lights(v: View, time: number) {
     const { runner } = v, n = UP[runner.face], a = U.uAccent.value;
     this.lamps.sort((x, y) => x.near - y.near);
-    const list = this.lamps.slice(0, LIGHTS - 2);
+    // the runner's own glow first, then the nearest headlights: a small screen counts fewer of them
     const glow = 0.45 + (runner.charge >= CHARGE ? 0.3 : 0) + this.pulse * 3;
-    list.push({ p: new THREE.Vector3(runner.x + n[0] * 1.5, runner.y + n[1] * 1.5, 0.9), d: null, reach: 8, c: [a.r * glow, a.g * glow, a.b * glow], near: 0 });
+    const list: typeof this.lamps = [{ p: new THREE.Vector3(runner.x + n[0] * 1.5, runner.y + n[1] * 1.5, 0.9), d: null, reach: 8, c: [a.r * glow, a.g * glow, a.b * glow], near: 0 }];
     if (runner.hunted > 0) {
       const k = Math.min(1, runner.hunted) * (5 + 2 * Math.sin(time * 14));
       list.push({ p: new THREE.Vector3(runner.x + n[0] * 3, runner.y + n[1] * 3, 14), d: null, reach: 60, c: [k, k * 0.08, k * 0.04], near: 0 });
     }
+    list.push(...this.lamps.slice(0, LAMPS - list.length));
     for (let i = 0; i < LIGHTS; i++) {
       const l = list[i];
       if (!l) { U.uLPos.value[i].w = 0; continue; }

@@ -3,7 +3,7 @@ import { mulberry } from "../../sim/frame";
 import * as G from "../geo";
 import { Hero } from "../hero";
 import { flareAt, hash, type Kit, mod, parts, PERIOD, Pool, type World } from "../pool";
-import { ash, backdrop, beam, bend, bendRigid, flare, PALETTES, solid, U } from "../shader";
+import { ash, backdrop, beam, behind, bend, bendRigid, flare, PALETTES, solid, U } from "../shader";
 
 const KIT: Kit = {
   car: G.car, nose: G.nose, tail: G.tail, strip: G.strip, rim: () => G.rim(false), rimLamp: () => G.rim(true),
@@ -29,14 +29,14 @@ export class Tunnel implements World {
   constructor() {
     const sky = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 24), backdrop());
     (sky.material as THREE.Material).side = THREE.BackSide;
-    sky.renderOrder = -1;
-    sky.frustumCulled = false;
-    this.group.add(sky, this.hero.root);
+    this.group.add(behind(sky), this.hero.root);
     this.pools = {
-      ...parts(this.group, KIT, (curved) => solid(curved)),
+      ...parts(this.group, KIT, (curved) => solid(curved), undefined, { car: 0.1, nose: 0.1 }),
       rock: new Pool(this.group, G.rock(), solid(false), 160),
       beam: new Pool(this.group, cone(), beam(), 160), flare: new Pool(this.group, new THREE.PlaneGeometry(1, 1), flare(), 900),
     };
+    // nothing casts a shadow here, so what is out of sight need not be drawn
+    for (const name of ["car", "nose", "tail", "rock"]) this.pools[name].cull = true;
     this.pools.beam.mesh.renderOrder = 2;
     this.pools.flare.mesh.renderOrder = 3;
     this.addAsh();
@@ -119,7 +119,7 @@ export class Tunnel implements World {
         p.z += z0;
         if (p.z > 60 + pitch || p.z < -460) continue;
         m.makeBasis(x, c.up, fwd).scale(size.setScalar(c.scale)).setPosition(p);
-        bendRigid(m, -7, m, true);
+        bendRigid(m, -7, m, true, !c.along); // a train across the shaft may reach past the centre of a turn
         this.pools.car.add(m, hash(c.seed + i), c.scale > 6 ? 0.7 : 1.3, 0.35);
         if (c.deep && place === 5) {
           this.pools.nose.add(m, 0, 1);

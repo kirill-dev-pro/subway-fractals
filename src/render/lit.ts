@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { Hero } from "./hero";
 import type { Pool } from "./pool";
+import { LITE } from "./quality";
 import { BEND, bend, LIGHTS, U } from "./shader";
 
 /** What the worlds under an open sky share on top of U: the sun, its shadow, which way the sky's up is. */
@@ -50,6 +51,7 @@ void main() {
 /** The start of every sunlit fragment shader. */
 export const LIT = /* glsl */ `
 precision highp float;
+#define TAPS ${LITE ? 5 : 10}
 uniform float uTime, uS, uFog, uWavePower, uNight;
 uniform vec3 uFeet, uUp, uAccent, uGlow; uniform vec4 uWave;
 uniform vec4 uLPos[${LIGHTS}], uLDir[${LIGHTS}]; uniform vec3 uLCol[${LIGHTS}];
@@ -69,11 +71,11 @@ float sunlight(vec3 n, float soft) { // 1 in the sun, 0 in the shade
   float edge = max(abs(c.x - 0.5), abs(c.y - 0.5));
   if (edge > 0.499 || c.z > 0.999) return 1.0;
   float a = ign(gl_FragCoord.xy) * 6.2832, sum = 0.0;
-  for (int i = 0; i < 10; i++) {
-    float r = sqrt((float(i) + 0.5) / 10.0), t = float(i) * 2.4 + a;
+  for (int i = 0; i < TAPS; i++) {
+    float r = sqrt((float(i) + 0.5) / float(TAPS)), t = float(i) * 2.4 + a;
     sum += step(c.z - 0.0007, texture2D(uShadowT, c.xy + vec2(cos(t), sin(t)) * r * soft).r);
   }
-  return mix(sum / 10.0, 1.0, smoothstep(0.42, 0.499, edge));
+  return mix(sum / float(TAPS), 1.0, smoothstep(0.42, 0.499, edge));
 }
 float footprint() { // the runner's own shadow shows where gravity will put them down
   vec3 q = vP - uFeet; float along = dot(q, uUp);
@@ -85,7 +87,7 @@ float wavefront() {
   return (exp(-abs(wv) * 0.35) + 0.25 * exp(min(wv, 0.0) * 0.06) * step(wv, 0.0)) * uWavePower;
 }`;
 
-const SIZE = matchMedia("(pointer: coarse)").matches ? 1024 : 2048;
+const SIZE = LITE ? 1024 : 2048;
 
 /** The sun's view of the stretch around the runner, drawn as depth only. */
 export class Shadow {

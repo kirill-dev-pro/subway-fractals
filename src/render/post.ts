@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import type { Grade } from "./pool";
+import { LITE } from "./quality";
 
 const QUAD = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
-const LEVELS = 5;
+const LEVELS = 5, SAMPLES = LITE ? 2 : 4; // how many times an edge is looked at
 
 const DEPTH = /* glsl */ `uniform sampler2D depth; uniform vec2 px;
 float far(vec2 uv) { float z = texture2D(depth, uv).r * 2.0 - 1.0; return 240.0 / (1200.1 - z * 1199.9); }`; // near 0.1, far 1200
@@ -10,17 +11,18 @@ const HASH = /* glsl */ `float hash(vec2 p) { return fract(sin(dot(p, vec2(12.98
 
 /** A brush: every dab takes the calmest of its four corners, so edges stay and grain goes. */
 const BRUSH = /* glsl */ `varying vec2 vUv; uniform sampler2D t; ${DEPTH}
+  #define SIDE ${LITE ? 2 : 3} // a small screen gets the dab from four looks a corner, each between two pixels
   void main() {
-    vec2 r = px * mix(0.75, 1.7, smoothstep(9.0, 70.0, far(vUv)));
+    vec2 r = px * mix(0.75, 1.7, smoothstep(9.0, 70.0, far(vUv))) * ${LITE ? "1.5" : "1.0"};
     vec3 best = vec3(0.0); float calm = 1e9;
     for (int q = 0; q < 4; q++) {
       vec2 d = vec2(q == 0 || q == 3 ? 1.0 : -1.0, q < 2 ? 1.0 : -1.0);
       vec3 m = vec3(0.0), m2 = vec3(0.0);
-      for (int i = 0; i < 9; i++) {
-        vec3 c = min(texture2D(t, vUv + d * r * vec2(float(i % 3), float(i / 3))).rgb, 6.0);
+      for (int i = 0; i < SIDE * SIDE; i++) {
+        vec3 c = min(texture2D(t, vUv + d * r * (vec2(float(i % SIDE), float(i / SIDE)) + ${LITE ? "0.33" : "0.0"})).rgb, 6.0);
         m += c; m2 += c * c;
       }
-      m /= 9.0; m2 = abs(m2 / 9.0 - m * m);
+      m /= float(SIDE * SIDE); m2 = abs(m2 / float(SIDE * SIDE) - m * m);
       float v = dot(m2, vec3(1.0)) / (0.02 + dot(m, m));
       if (v < calm) { calm = v; best = m; }
     }
@@ -55,6 +57,7 @@ const FINAL_WIND = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, ray
 
 /** How much of the sky a corner sees; at half size. */
 const CORNERS = /* glsl */ `varying vec2 vUv; ${DEPTH} uniform vec2 lens;
+  #define LOOKS ${LITE ? 7 : 12}
   vec3 at(vec2 uv) { float d = far(uv); return vec3((uv * 2.0 - 1.0) * lens * d, -d); }
   void main() {
     vec3 p = at(vUv);
@@ -63,17 +66,18 @@ const CORNERS = /* glsl */ `varying vec2 vUv; ${DEPTH} uniform vec2 lens;
     vec3 n = normalize(cross(abs(a.z) < abs(a2.z) ? a : a2, abs(b.z) < abs(b2.z) ? b : b2));
     float turn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2832, sum = 0.0;
     float reach = 1.1 + 0.02 * -p.z;
-    for (int i = 0; i < 12; i++) {
-      float r = (float(i) + 0.5) / 12.0, k = float(i) * 2.4 + turn;
+    for (int i = 0; i < LOOKS; i++) {
+      float r = (float(i) + 0.5) / float(LOOKS), k = float(i) * 2.4 + turn;
       vec3 v = at(vUv + vec2(cos(k), sin(k)) * r * reach * 0.5 / lens / -p.z) - p;
       float l = length(v);
       sum += max(0.0, dot(v / l, n) - 0.08) * smoothstep(reach * 1.6, reach * 0.4, l);
     }
-    gl_FragColor = vec4(vec3(clamp(1.0 - 1.9 * sum / 12.0, 0.0, 1.0)), 1.0);
+    gl_FragColor = vec4(vec3(clamp(1.0 - 1.9 * sum / float(LOOKS), 0.0, 1.0)), 1.0);
   }`;
 
 const FINAL_CITY = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays, ao; uniform float time, pulse, red, flash, dim, rush, expo; uniform vec3 glow;
   ${DEPTH} ${HASH}
+  #define RUN ${LITE ? 4 : 7}
   vec3 film(vec3 v) { // AgX, after Troy Sobotka
     v = mat3(0.842479062, 0.042328242, 0.042375655, 0.0784336, 0.878468636, 0.0784336, 0.079223745, 0.079166127, 0.879142974) * v;
     v = clamp((log2(max(v, 1e-6)) + 12.47393) / 16.5, 0.0, 1.0);
@@ -88,13 +92,10 @@ const FINAL_CITY = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, ray
     float seed = hash(gl_FragCoord.xy + fract(time) * 61.0);
     // the shutter is open for a moment: the sides of the frame run
     vec3 col = vec3(0.0); vec2 run = c * smoothstep(0.02, 0.4, r2) * (0.026 * rush + pulse * 0.05);
-    for (int i = 0; i < 7; i++) {
-      vec2 q = uv - run * ((float(i) + seed) / 7.0);
-      float shade = 0.0;
-      for (int k = 0; k < 4; k++) shade += texture2D(ao, q + px * 2.0 * vec2(float(k % 2) * 2.0 - 1.0, float(k / 2) * 2.0 - 1.0)).r * 0.25;
-      col += min(texture2D(t, q).rgb, 30.0) * shade;
-    }
-    col /= 7.0;
+    for (int i = 0; i < RUN; i++) col += min(texture2D(t, uv - run * ((float(i) + seed) / float(RUN))).rgb, 30.0);
+    float shade = 0.0; // corners are in shade; the grain of that is smoothed over four looks
+    for (int k = 0; k < 4; k++) shade += texture2D(ao, uv - run * 0.5 + px * 2.0 * vec2(float(k % 2) * 2.0 - 1.0, float(k / 2) * 2.0 - 1.0)).r * 0.25;
+    col *= shade / float(RUN);
     col += texture2D(bloom, uv).rgb * 0.1 + texture2D(rays, uv).rgb * 0.12;
     col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(1.5, 0.3, 0.2), red * (0.3 + 1.4 * r2));
     col *= 1.0 - 0.75 * r2;
@@ -136,7 +137,7 @@ export class Post {
   constructor(private gl: THREE.WebGLRenderer) {
     const rt = (opts: THREE.RenderTargetOptions = {}) =>
       new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false, ...opts });
-    this.scene = rt({ depthBuffer: true, samples: 4 });
+    this.scene = rt({ depthBuffer: true, samples: SAMPLES });
     for (let i = 0; i < LEVELS; i++) this.mips.push(rt());
     this.rays = [rt(), rt()];
     const pass = (uniforms: Record<string, THREE.IUniform>, fragmentShader: string, extra = {}) =>
@@ -215,7 +216,7 @@ export class Post {
     for (const r of Object.values(this.extra)) r.dispose();
     this.extra = {};
     const depthTexture = grade === "tunnel" ? null : new THREE.DepthTexture(this.w, this.h, THREE.UnsignedIntType);
-    this.scene = new THREE.WebGLRenderTarget(this.w, this.h, { type: THREE.HalfFloatType, depthBuffer: true, samples: 4, depthTexture });
+    this.scene = new THREE.WebGLRenderTarget(this.w, this.h, { type: THREE.HalfFloatType, depthBuffer: true, samples: SAMPLES, depthTexture });
     this.depth.value = depthTexture;
     if (grade === "wind") this.extra.dab = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
     if (grade === "city") this.extra.ao = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });

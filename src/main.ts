@@ -4,6 +4,7 @@ import { near } from "./sim/obstacle";
 import { CHARGE, type Input, Runner, type RunnerEvent } from "./sim/runner";
 import { type Hint, Pilot, Track } from "./sim/track";
 import type { Grade } from "./render/pool";
+import { LITE } from "./render/quality";
 import { Stage } from "./render/scene";
 import { THEMES } from "./theme";
 
@@ -127,6 +128,7 @@ function paint() {
 let last = performance.now();
 function frame(now: number) {
   requestAnimationFrame(frame);
+  if (LITE && now - last < 10) return; // a phone with a 120 Hz screen draws every second frame: the same run for half the heat
   const real = Math.min(0.05, (now - last) / 1000);
   last = now;
   if (screen === "paused") return;

@@ -8,6 +8,11 @@ export const LAMP = 1, ACCENT = 2, WINDOW = 3, HOLE = 4, CHASE = 5, STRIP = 6;
 /** Kinds of the coloured worlds: blades that sway, bodies painted by seed, and so on. */
 export const GRASS = 10, SWAY = 11, LEAF = 12, BODY = 13, CLOUD = 14, WATER = 15, FACADE = 16, GLASS = 17;
 
+/** How much plainer things are being built: far copies leave out what cannot be seen from there. */
+let plain = 0;
+export const far = () => plain;
+export function coarse<T>(build: () => T, by = 1): T { plain += by; try { return build(); } finally { plain -= by; } }
+
 /** Collects flat-shaded faces into one buffer. */
 export class Geo {
   private pos: number[] = [];
@@ -77,7 +82,7 @@ export class Geo {
 
   /** A ball, squeezed by `s` and dented by `dent`. */
   ball(c: P3, r: number, m: Mat, detail = 1, s: P3 = [1, 1, 1], dent?: (x: number, y: number, z: number) => number, soft?: P3) {
-    const g = new THREE.IcosahedronGeometry(1, detail), a = g.getAttribute("position");
+    const g = new THREE.IcosahedronGeometry(1, Math.max(0, detail - plain)), a = g.getAttribute("position");
     const at = (i: number): P3 => {
       const x = a.getX(i), y = a.getY(i), z = a.getZ(i), k = r * (dent ? dent(x, y, z) : 1);
       return [c[0] + x * k * s[0], c[1] + y * k * s[1], c[2] + z * k * s[2]];
@@ -138,22 +143,27 @@ const STEEL: Mat = [0.16, 0.75], DARK: Mat = [0.05, 0.4], STONE: Mat = [0.2, 0.5
 
 /** One car, nose at z = 0, tail at z = -14, wheels on y = 0. */
 export function car() {
-  const g = new Geo();
-  const hull = (d: number) => round(-1.5 + d, 1.5 - d, 0.55 + d * 0.4, 3.4 - d, 0.55);
-  g.loft([{ z: 0, pts: hull(0.28) }, { z: -0.12, pts: hull(0.1) }, { z: -0.45, pts: hull(0) }, { z: -13.55, pts: hull(0) }, { z: -13.88, pts: hull(0.1) }, { z: -14, pts: hull(0.28) }], STEEL).smooth(0.6);
-  for (const z of [-2.6, -11.4]) {
+  const g = new Geo(), plainer = far() > 0;
+  const hull = (d: number) => round(-1.5 + d, 1.5 - d, 0.55 + d * 0.4, 3.4 - d, 0.55, plainer ? 1 : 4);
+  const rings = [{ z: 0, pts: hull(0.28) }, { z: -0.12, pts: hull(0.1) }, { z: -0.45, pts: hull(0) }, { z: -13.55, pts: hull(0) }, { z: -13.88, pts: hull(0.1) }, { z: -14, pts: hull(0.28) }];
+  g.loft(plainer ? [rings[0], rings[2], rings[3], rings[5]] : rings, STEEL).smooth(0.6);
+  if (!plainer) for (const z of [-2.6, -11.4]) {
     g.box(-1.25, 1.25, 0.2, 0.6, z - 1.5, z + 1.5, DARK);
     for (const w of [-0.9, 0.9]) for (const x of [-0.95, 0.8]) g.box(x, x + 0.15, 0, 0.75, z + w - 0.36, z + w + 0.36, DARK);
   }
-  g.box(-0.9, 0.9, 0.25, 0.6, -8.6, -5.4, DARK);
-  g.box(-0.25, 0.25, 0.6, 1, -14.8, -13.9, DARK); // coupling
+  if (plainer) g.box(-1.25, 1.25, 0.1, 0.6, -13, -1, DARK); // what it rolls on, in one piece
+  else {
+    g.box(-0.9, 0.9, 0.25, 0.6, -8.6, -5.4, DARK);
+    g.box(-0.25, 0.25, 0.6, 1, -14.8, -13.9, DARK); // coupling
+    g.box(-0.55, 0.55, 3.35, 3.56, -5.4, -2, STEEL).box(-0.55, 0.55, 3.35, 3.56, -12, -8.6, STEEL);
+  }
   g.box(-0.7, 0.7, 0.9, 2.8, -15, -14, DARK);
-  g.box(-0.55, 0.55, 3.35, 3.56, -5.4, -2, STEEL).box(-0.55, 0.55, 3.35, 3.56, -12, -8.6, STEEL);
   for (const x of [-1, 1]) {
     const out = x * 1.52;
     for (let i = 0; i < 4; i++) {
       const z = -1.1 - i * 3.22;
       pane(g, out, 1.65, 2.55, z - 1.9, z, [0.03, 1.4, WINDOW]);
+      if (plainer) continue;
       pane(g, out, 0.75, 2.75, z - 2.32, z - 2.28, DARK);
       pane(g, out, 0.75, 2.75, z - 2.86, z - 2.82, DARK);
     }
@@ -168,11 +178,11 @@ export function pane(g: Geo, x: number, y0: number, y1: number, z0: number, z1: 
 
 /** What makes a car's end a face: put at the car's nose, looking along +z. */
 export function nose() {
-  const g = new Geo();
-  g.loft([{ z: 0.06, pts: round(-1.08, 1.08, 1.6, 2.72, 0.2) }, { z: -0.02, pts: round(-1.12, 1.12, 1.56, 2.76, 0.2) }], [0.01, 2]);
+  const g = new Geo(), n = far() ? 1 : 4;
+  g.loft([{ z: 0.06, pts: round(-1.08, 1.08, 1.6, 2.72, 0.2, n) }, { z: -0.02, pts: round(-1.12, 1.12, 1.56, 2.76, 0.2, n) }], [0.01, 2]);
   g.box(-0.62, 0.62, 0.92, 1.02, 0, 0.06, [0.8, 1, LAMP]);
   for (const x of [-0.92, 0.92]) {
-    g.loft([{ z: 0.1, pts: round(x - 0.2, x + 0.2, 0.8, 1.14, 0.15) }, { z: 0, pts: round(x - 0.24, x + 0.24, 0.76, 1.18, 0.15) }], [1, 1, LAMP]);
+    g.loft([{ z: 0.1, pts: round(x - 0.2, x + 0.2, 0.8, 1.14, 0.15, n) }, { z: 0, pts: round(x - 0.24, x + 0.24, 0.76, 1.18, 0.15, n) }], [1, 1, LAMP]);
     g.box(x * 0.83 - 0.12, x * 0.83 + 0.12, 2.9, 2.99, -0.1, 0.05, [1, 1, ACCENT]);
   }
   return g.build();

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mulberry } from "../../sim/frame";
-import { ACCENT, CHASE, FACADE, Geo, GLASS, HOLE, LAMP, type Mat, type P3, round, STRIP } from "../geo";
+import { ACCENT, CHASE, FACADE, far, Geo, GLASS, HOLE, LAMP, type Mat, type P3, round, STRIP } from "../geo";
 import type { Kit } from "../pool";
 
 /** Photographed surfaces, in the order they are packed (public/city). */
@@ -23,9 +23,11 @@ function strip() {
   // a bed of broken stone between two kerbs
   const bed: [number, number][] = [[-2, 0], [-1.72, 0.02], [-1.42, 0.13], [1.42, 0.13], [1.72, 0.02], [2, 0]];
   for (let i = 0; i + 1 < bed.length; i++) { const [a, y] = bed[i], [b, z] = bed[i + 1], kerb = i === 0 || i === 4; g.with(kerb ? pale : stones).quad([a, y, 0], [b, z, 0], [b, z, -L], [a, y, -L], kerb ? M.wall : M.stones); }
-  for (let i = 0; i < 46; i++) { const x = (r() - 0.5) * 3, z = -r() * L; if (Math.abs(Math.abs(x) - 0.85) > 0.13) g.with(of(BALLAST, 0.8 + r() * 0.5)).ball([x, 0.13, z], 0.045 + r() * 0.05, M.stones, 0, [1.2, 0.7, 1]); }
+  const plainer = far() > 0; // from afar: no loose stones, no clips, sleepers as planks
+  if (!plainer) for (let i = 0; i < 46; i++) { const x = (r() - 0.5) * 3, z = -r() * L; if (Math.abs(Math.abs(x) - 0.85) > 0.13) g.with(of(BALLAST, 0.8 + r() * 0.5)).ball([x, 0.13, z], 0.045 + r() * 0.05, M.stones, 0, [1.2, 0.7, 1]); }
   for (let i = 0; i < 9; i++) { // concrete sleepers, waisted in the middle
     const z = -0.333 - i * 0.6667;
+    if (plainer) { g.with(pale).box(-1.28, 1.28, 0.1, 0.2, z - 0.13, z + 0.13, M.wall); continue; }
     g.with(pale).loft([{ z: z + 0.13, pts: [[-1.28, 0.1], [1.28, 0.1], [1.26, 0.21], [0.55, 0.2], [0.3, 0.17], [-0.3, 0.17], [-0.55, 0.2], [-1.26, 0.21]] }, { z: z - 0.13, pts: [[-1.28, 0.1], [1.28, 0.1], [1.26, 0.21], [0.55, 0.2], [0.3, 0.17], [-0.3, 0.17], [-0.55, 0.2], [-1.26, 0.21]] }], M.wall);
     for (const x of [-0.85, 0.85]) for (const s of [-1, 1]) g.with(rust).box(x + s * 0.13 - 0.04, x + s * 0.13 + 0.04, 0.2, 0.245, z - 0.055, z + 0.055, M.rust);
   }
@@ -144,10 +146,10 @@ function side(g: Geo, s: number, o: number, y0: number, y1: number, z0: number, 
   const x = s * (1.5 + o); if (s > 0) g.quad([x, y0, z1], [x, y0, z0], [x, y1, z0], [x, y1, z1], m); else g.quad([x, y0, z0], [x, y0, z1], [x, y1, z1], [x, y1, z0], m);
 }
 function car() { // stainless steel, ribbed below the windows
-  const g = new Geo();
+  const g = new Geo(), plainer = far() > 0; // from afar: no ribs, wheels or roof slats
   g.with(steel).loft([{ z: 0, pts: shell(0.1) }, { z: -0.06, pts: shell(0.03) }, { z: -0.16, pts: shell(0) }, { z: -13.84, pts: shell(0) }, { z: -13.94, pts: shell(0.03) }, { z: -14, pts: shell(0.1) }], M.panel).smooth(0.75);
   for (const s of [-1, 1]) {
-    for (let i = 0; i < 7; i++) { const y = 0.98 + i * 0.09; g.with(steel).box(s > 0 ? 1.5 : -1.525, s > 0 ? 1.525 : -1.5, y, y + 0.045, -13.7, -0.3, M.panel); }
+    if (!plainer) for (let i = 0; i < 7; i++) { const y = 0.98 + i * 0.09; g.with(steel).box(s > 0 ? 1.5 : -1.525, s > 0 ? 1.525 : -1.5, y, y + 0.045, -13.7, -0.3, M.panel); }
     for (let i = 0; i < 3; i++) {
       const z = -1.6 - i * 4.5; // a pair of doors, then windows
       g.with(of(STEEL, 0.8)); side(g, s, 0.03, 0.72, 2.75, z - 1.5, z, M.panel); g.with(black); side(g, s, 0.032, 0.72, 2.75, z - 0.76, z - 0.74, M.paint);
@@ -158,10 +160,10 @@ function car() { // stainless steel, ribbed below the windows
     g.with(of(WORN, 0.12, 0.28, 0.62)); side(g, s, 0.01, 2.8, 2.92, -13.8, -0.2, M.paint);
   }
   g.with(dark).box(-1.25, 1.25, 0.3, 0.66, -9.6, -4.4, M.panel).box(-1.35, 1.35, 0.55, 0.7, -13.8, -0.2, M.panel);
-  for (const z of [-2.3, -11.7]) { g.with(black).box(-1.12, 1.12, 0.36, 0.62, z - 1.4, z + 1.4, M.paint); for (const w of [-0.9, 0.9]) for (const x of [-0.85, 0.85]) { pipe(g.with(rust), [x - 0.07, 0.72, z + w], [x + 0.07, 0.72, z + w], 0.36, M.rust, 16); const e = x + Math.sign(x) * 0.07; for (let i = 0; i < 16; i++) { const a = (i / 16) * 6.2832, b = ((i + 1) / 16) * 6.2832; g.with(head).tri([e, 0.72, z + w], [e, 0.72 + Math.cos(a) * 0.36, z + w + Math.sin(a) * 0.36], [e, 0.72 + Math.cos(b) * 0.36, z + w + Math.sin(b) * 0.36], M.bright); } } }
+  for (const z of [-2.3, -11.7]) { g.with(black).box(-1.12, 1.12, plainer ? 0.02 : 0.36, 0.62, z - 1.4, z + 1.4, M.paint); if (!plainer) for (const w of [-0.9, 0.9]) for (const x of [-0.85, 0.85]) { pipe(g.with(rust), [x - 0.07, 0.72, z + w], [x + 0.07, 0.72, z + w], 0.36, M.rust, 16); const e = x + Math.sign(x) * 0.07; for (let i = 0; i < 16; i++) { const a = (i / 16) * 6.2832, b = ((i + 1) / 16) * 6.2832; g.with(head).tri([e, 0.72, z + w], [e, 0.72 + Math.cos(a) * 0.36, z + w + Math.sin(a) * 0.36], [e, 0.72 + Math.cos(b) * 0.36, z + w + Math.sin(b) * 0.36], M.bright); } } }
   g.with(black).box(-0.62, 0.62, 0.85, 2.85, -15, -13.95, M.paint).with(dark).box(-0.15, 0.15, 0.6, 0.85, -15, -13.9, M.panel);
   g.with(of(STEEL, 0.6)).box(-0.75, 0.75, 3.38, 3.6, -5.6, -1.6, M.panel).box(-0.75, 0.75, 3.38, 3.6, -12.4, -8.4, M.panel);
-  for (let i = 0; i < 9; i++) for (const z of [-1.8, -8.6]) g.with(black).box(-0.6, 0.6, 3.6, 3.615, z - 0.3 - i * 0.4, z - 0.1 - i * 0.4, M.paint);
+  if (!plainer) for (let i = 0; i < 9; i++) for (const z of [-1.8, -8.6]) g.with(black).box(-0.6, 0.6, 3.6, 3.615, z - 0.3 - i * 0.4, z - 0.1 - i * 0.4, M.paint);
   return g.build();
 }
 function cab(g: Geo, z: number) {

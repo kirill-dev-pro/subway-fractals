@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { mulberry } from "../../sim/frame";
-import { ACCENT, BODY, CHASE, CLOUD, Geo, GRASS, HOLE, LAMP, LEAF, type Mat, type P3, round, STRIP, SWAY, WATER, WINDOW } from "../geo";
+import { ACCENT, BODY, CHASE, CLOUD, far, Geo, GRASS, HOLE, LAMP, LEAF, type Mat, type P3, round, STRIP, SWAY, WATER, WINDOW } from "../geo";
 import type { Kit } from "../pool";
 
 /** A colour as painted, ready for the shader. */
@@ -14,6 +14,7 @@ const L = 6, LOW = -1.7;
 
 /** Blades of grass: each a thin triangle that the shader bends. */
 function tuft(g: Geo, r: () => number, x: number, z: number, h: number, n: number, spread: number, y = 0) {
+  if (far()) return; // grass and flowers are for close by
   for (let i = 0; i < n; i++) {
     const a = r() * 6.283, d = r() * spread, bx = x + Math.cos(a) * d, bz = z + Math.sin(a) * d, w = 0.05 + r() * 0.05, t = h * (0.6 + r() * 0.6);
     const c = Math.cos(a) * w, s = Math.sin(a) * w, lx = (r() - 0.5) * t * 0.7, lz = (r() - 0.5) * t * 0.7;
@@ -22,6 +23,7 @@ function tuft(g: Geo, r: () => number, x: number, z: number, h: number, n: numbe
 }
 const PETALS = ["#ffffff", "#ffd34a", "#f08aa6", "#8aa4f0"].map((h) => dye(h));
 function flower(g: Geo, r: () => number, x: number, z: number, h: number) {
+  if (far()) return;
   const c = PETALS[Math.floor(r() * 4)], s = 0.09 + r() * 0.05, m: Mat = [0, 1, SWAY];
   g.with(dark).tri([x - 0.02, 0, z], [x + 0.02, 0, z], [x, h, z], m);
   g.with(c).quad([x - s, h, z], [x, h - 0.02, z + s], [x + s, h, z], [x, h - 0.02, z - s], m).quad([x - s, h - s * 0.6, z], [x, h - s, z], [x + s, h - s * 0.6, z], [x, h + s * 0.7, z], m);
@@ -59,7 +61,7 @@ function rim(lamp: boolean) {
   }
   for (let i = 0; i < 16; i++) tuft(g, r, 0.25 + r() * 0.95, -r() * L, 0.34 + r() * 0.16, 5, 0.2);
   for (let i = 0; i < 6; i++) flower(g, r, 0.3 + r() * 0.85, -r() * L, 0.3 + r() * 0.2);
-  for (let i = 0; i < 26; i++) { // grass hangs over the brink
+  if (!far()) for (let i = 0; i < 26; i++) { // grass hangs over the brink
     const z = -r() * L, h = 0.35 + r() * 0.55, w = 0.07 + r() * 0.07;
     g.with(r() < 0.5 ? dark : blade).tri([1.47, -0.3, z - w], [1.47, -0.3, z + w], [1.56, -0.3 - h, z + (r() - 0.5) * 0.2], [0, 0.4, SWAY]);
   }
@@ -259,7 +261,7 @@ export function island(v: number) {
     for (let i = 0; i + 1 < fall.length; i++) { const [a, y] = fall[i], [b, z] = fall[i + 1], w = 1.1 + i * 0.12; g.quad([a, y, w], [b, z, w + 0.12], [b, z, -w - 0.12], [a, y, -w], [1, 0, WATER]); }
     for (const [x, z] of spots.slice(0, 6)) if (x < -0.5) tree(g, r, x, 0.3, z, 3 + r() * 3);
   }
-  for (let i = 0; i < 26; i++) { const a = r() * 6.283, d = Math.sqrt(r()) * 8.6, x = Math.cos(a) * d, z = Math.sin(a) * d; if (v !== 3 || x < -0.5) g.with(r() < 0.5 ? leaf : dark).ball([x, hill(x, z) * 0.6, z], 0.25 + r() * 0.35, TREE, 1, [1.2, 0.8, 1.2]); }
+  if (far() < 2) for (let i = 0; i < 26; i++) { const a = r() * 6.283, d = Math.sqrt(r()) * 8.6, x = Math.cos(a) * d, z = Math.sin(a) * d; if (v !== 3 || x < -0.5) g.with(r() < 0.5 ? leaf : dark).ball([x, hill(x, z) * 0.6, z], 0.25 + r() * 0.35, TREE, 1, [1.2, 0.8, 1.2]); }
   return g.build();
 }
 export function sails() {

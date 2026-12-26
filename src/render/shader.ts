@@ -63,42 +63,60 @@ vec3 bend(vec3 p, inout vec3 n) {
 }
 vec3 bend(vec3 p) { vec3 n = vec3(0.0); return bend(p, n); }`;
 
-function arc(q: number, L: number): [number, number] {
-  const R = L / (Math.PI / 2), a = Math.min(Math.max(q, 0), L) / R;
-  return [R * (1 - Math.cos(a)) + Math.max(q - L, 0), R * Math.sin(a) + Math.min(q, 0)];
-}
+// what a turn is, worked out once for all the places asked about while it stays the same
+let seenAt = NaN, seenLen = NaN, R = 1, a0 = 0, sin0 = 0, cos0 = 1, fromSide = 0, fromAhead = 0;
+const ax = new THREE.Vector3(), ay = new THREE.Vector3(), az = new THREE.Vector3();
 
-/** The same in JS. Scenery that would reach over the centre of an arc is drawn in. */
-export function bend(p: THREE.Vector3, squeeze = false): THREE.Vector3 {
-  const d = Math.max(0, -p.z), a = (U.uTwist.value * d) / (1 + d / 200), c = Math.cos(a), s = Math.sin(a);
-  const k = (d * d) / (1 + d / 150);
-  const x = c * p.x - s * p.y + U.uBend.value.x * k, y = s * p.x + c * p.y + U.uBend.value.y * k;
+/**
+ * The same in JS; with `frame`, ax and az get the directions that x and z are bent into: 1 at p itself,
+ * 2 on the shaft's axis beside p. Far from the axis the first leans with every twist, and past the
+ * centre of an arc it turns inside out.
+ */
+function warp(p: THREE.Vector3, squeeze: boolean, frame: 0 | 1 | 2): THREE.Vector3 {
   const { x: q0, y: L, z: tx, w: ty } = U.uTurn.value;
-  const R = L / (Math.PI / 2), q = q0 - p.z;
-  const a0 = Math.min(Math.max(q0, 0), L) / R, phi = Math.min(Math.max(q, 0), L) / R - a0;
-  const at = arc(q, L), from = arc(q0, L), side = at[0] - from[0], ahead = at[1] - from[1];
-  const fwd = side * Math.sin(a0) + ahead * Math.cos(a0), lat = side * Math.cos(a0) - ahead * Math.sin(a0);
+  if (q0 !== seenAt || L !== seenLen) {
+    seenAt = q0; seenLen = L; R = L / (Math.PI / 2); a0 = Math.min(Math.max(q0, 0), L) / R; sin0 = Math.sin(a0); cos0 = Math.cos(a0);
+    fromSide = R * (1 - cos0) + Math.max(q0 - L, 0); fromAhead = R * sin0 + Math.min(q0, 0);
+  }
+  const d = Math.max(0, -p.z), g = 1 + d / 200, h = 1 + d / 150, tw = U.uTwist.value, a = (tw * d) / g, c = Math.cos(a), s = Math.sin(a);
+  const k = (d * d) / h, bx = U.uBend.value.x, by = U.uBend.value.y;
+  const x = c * p.x - s * p.y + bx * k, y = s * p.x + c * p.y + by * k;
+  const q = q0 - p.z, aq = Math.min(Math.max(q, 0), L) / R, sq = Math.sin(aq), cq = Math.cos(aq);
+  const side = R * (1 - cq) + Math.max(q - L, 0) - fromSide, ahead = R * sq + Math.min(q, 0) - fromAhead;
+  const fwd = side * sin0 + ahead * cos0, lat = side * cos0 - ahead * sin0;
+  const sp = sq * cos0 - cq * sin0, cp = cq * cos0 + sq * sin0; // of the angle turned through between here and the runner
   const u0 = x * tx + y * ty;
   let u = u0;
   if (squeeze && u0 > 0 && q > 0 && q < L) {
     const w = Math.min(1, Math.min(q, L - q) / 30);
     u += (R * 0.95 * (1 - Math.exp(-u0 / (R * 0.95))) - u) * w;
   }
-  const move = lat + u * Math.cos(phi) - u0;
-  return p.set(x + tx * move, y + ty * move, u * Math.sin(phi) - fwd);
+  if (frame) {
+    const ux = c * tx + s * ty, px = frame === 2 ? 0 : p.x, py = frame === 2 ? 0 : p.y, uf = frame === 2 ? (bx * tx + by * ty) * k : u0;
+    ax.set(c + tx * ux * (cp - 1), s + ty * ux * (cp - 1), ux * sp);
+    let zx = 0, zy = 0; // how the twist and the sway move the place as it goes along
+    if (p.z < 0) { const da = tw / (g * g), dk = (2 * d * h - (d * d) / 150) / (h * h); zx = da * (s * px + c * py) - bx * dk; zy = da * (s * py - c * px) - by * dk; }
+    const uz = zx * tx + zy * ty, pq = q > 0 && q < L ? 1 / R : 0, w = uz * (cp - 1) + uf * sp * pq - sp;
+    az.set(zx + tx * w, zy + ty * w, uz * sp - uf * cp * pq + cp);
+  }
+  const move = lat + u * cp - u0;
+  return p.set(x + tx * move, y + ty * move, u * sp - fwd);
 }
 
-const c0 = new THREE.Vector3(), c1 = new THREE.Vector3(), ax = new THREE.Vector3(), ay = new THREE.Vector3(), az = new THREE.Vector3(), basis = new THREE.Matrix4();
-/** Moves a rigid thing into the bent shaft whole, by the frame at a point on its own z. */
-export function bendRigid(m: THREE.Matrix4, z = 0, out = new THREE.Matrix4(), squeeze = false): THREE.Matrix4 {
+/** The same in JS. Scenery that would reach over the centre of an arc is drawn in. */
+export const bend = (p: THREE.Vector3, squeeze = false) => warp(p, squeeze, 0);
+
+const c0 = new THREE.Vector3(), c1 = new THREE.Vector3(), basis = new THREE.Matrix4();
+/**
+ * Moves a rigid thing into the bent shaft whole, by the frame at a point on its own z. What stands
+ * out there rather than runs along (`upright`) turns with the shaft's cross-section instead.
+ */
+export function bendRigid(m: THREE.Matrix4, z = 0, out = new THREE.Matrix4(), squeeze = false, upright = false): THREE.Matrix4 {
   c0.set(0, 0, z).applyMatrix4(m);
-  az.set(c0.x, c0.y, c0.z + 0.5); bend(az);
-  az.sub(bend(c1.set(c0.x, c0.y, c0.z - 0.5))).normalize();
-  ax.set(c0.x + 0.5, c0.y, c0.z); bend(ax);
-  ax.sub(bend(c1.set(c0.x - 0.5, c0.y, c0.z)));
+  warp(c1.copy(c0), squeeze, upright ? 2 : 1);
+  az.normalize();
   ay.crossVectors(az, ax).normalize();
   ax.crossVectors(ay, az);
-  bend(c1.copy(c0), squeeze);
   basis.makeBasis(ax, ay, az);
   c0.negate().applyMatrix4(basis).add(c1);
   return out.multiplyMatrices(basis.setPosition(c0), m);
@@ -187,6 +205,7 @@ void main() {
     float f = clamp(1.0 - d / uLPos[i].w, 0.0, 1.0);
     float att = f * f / (1.0 + d * d * 0.018);
     if (uLDir[i].w > 0.5) att *= smoothstep(0.86, 0.985, dot(-L, uLDir[i].xyz)) * 2.6;
+    if (att <= 0.0) continue;
     float dif = max(0.0, dot(n, L)), spec = pow(max(0.0, dot(R, L)), 24.0) * (0.15 + gloss);
     col += uLCol[i] * att * (alb * dif * 1.6 + spec * 0.6);
   }
@@ -280,11 +299,14 @@ export function solid(curved: boolean, fx = new THREE.Vector3(0, 1, 1)) {
   });
 }
 
+/** A sky is drawn after everything solid and behind it, so only the part that shows is worked out. */
+export const DOME_VERT = /* glsl */ `varying vec3 vD;
+  void main() { vD = position; gl_Position = (projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0)).xyww; }`;
+export function behind(sky: THREE.Mesh) { sky.renderOrder = 1; sky.frustumCulled = false; return sky; }
+
 export function backdrop() {
   return new THREE.ShaderMaterial({
-    depthTest: false, depthWrite: false, uniforms: { ...U },
-    vertexShader: /* glsl */ `varying vec3 vD;
-      void main() { vD = position; gl_Position = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0); }`,
+    depthWrite: false, uniforms: { ...U }, vertexShader: DOME_VERT,
     fragmentShader: /* glsl */ `varying vec3 vD; ${ENV} void main() { gl_FragColor = vec4(env(normalize(vD)), 1.0); }`,
   });
 }

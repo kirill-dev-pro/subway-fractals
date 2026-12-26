@@ -3,8 +3,9 @@ import { mulberry } from "../../sim/frame";
 import { ACCENT, STRIP } from "../geo";
 import { Hero, type Outfit } from "../hero";
 import { LIT, SKY, VERT_LIT } from "../lit";
+import { LITE } from "../quality";
 import { flareAt, hash, mod, parts, PERIOD, Pool, type World } from "../pool";
-import { beam, bendRigid, flare, LIGHTS, stains, U } from "../shader";
+import { beam, behind, bendRigid, DOME_VERT, flare, LIGHTS, stains, U } from "../shader";
 import { CITY_KIT, CLOTH, flyover, M, of, tower, WORN } from "./city-geo";
 import { cone } from "./tunnel";
 
@@ -37,7 +38,9 @@ vec3 plate(sampler2D t, vec4 at, vec3 q, float lod) { // a photograph of the sky
   return c * (1.0 + 3.0 * pow(l, 5.0)); // give the brightest parts back what the picture clipped
 }
 vec3 dome(vec3 d, float lod) {
-  vec3 q = uSky * d, c = mix(plate(uSkyB, uAtB, q, lod), plate(uSkyA, uAtA, q, lod), uSkyMix) * uSkyGain;
+  vec3 q = uSky * d, c = plate(uSkyA, uAtA, q, lod);
+  if (uSkyMix < 0.999) c = mix(plate(uSkyB, uAtB, q, lod), c, uSkyMix); // the sky before this one is looked up only while it fades
+  c *= uSkyGain;
   return mix(c, uHaze * 0.42, smoothstep(0.05, -0.35, q.y)); // streets below
 }`;
 
@@ -99,7 +102,7 @@ void main() {
   vec3 col = uSunCol * nl * shade * (dif / 3.14159 * (1.0 - F) + F * min(ggx(max(0.0, dot(n, H)), nl, nv, max(a, 0.012)), 40.0)) ;
 
   // the sky from all sides, less of it between the walls
-  vec3 around = dome(n, 8.0) * 0.55 + dome(normalize(n + skyUp * 0.8), 7.0) * 0.45;
+  vec3 around = ${LITE ? "dome(normalize(n + skyUp * 0.36), 8.0)" : "dome(n, 8.0) * 0.55 + dome(normalize(n + skyUp * 0.8), 7.0) * 0.45"};
   float open = 0.62 + 0.38 * dot(n, skyUp);
   col += dif * around * open * 1.05;
   vec3 R = reflect(-V, n); vec3 far_ = dome(R, rough * 9.0);
@@ -112,6 +115,7 @@ void main() {
     vec3 L = uLPos[i].xyz - vP; float d = length(L); L /= d;
     float f = clamp(1.0 - d / uLPos[i].w, 0.0, 1.0), att = f * f / (1.0 + d * d * 0.018);
     if (uLDir[i].w > 0.5) att *= smoothstep(0.86, 0.985, dot(-L, uLDir[i].xyz)) * 2.6;
+    if (att <= 0.0) continue;
     vec3 h = normalize(L + V); float l = max(0.0, dot(n, L));
     col += uLCol[i] * vec3(1.0, 0.93, 0.8) * att * l * (dif * 1.3 + (f0 + 0.02) * min(ggx(max(0.0, dot(n, h)), l, nv, max(a, 0.03)), 12.0)) * (0.35 + 0.65 * uNight);
   }
@@ -137,7 +141,7 @@ void main() {
   col += vec3(0.75, 0.85, 1.0) * wavefront() * (0.25 + stain.r) * (0.35 + 0.65 * uNight) * (kind == 16.0 ? 0.5 : 1.0);
 
   float fog = (1.0 - exp(-pow(dist * uFog, 1.25))) * keep;
-  vec3 air = mix(uHaze * uSkyGain * 0.62, dome(-V, 6.0), 0.3) + uSunCol * 0.1 * pow(max(0.0, dot(-V, uSun)), 7.0);
+  vec3 air = ${LITE ? "uHaze * uSkyGain * 0.73" : "mix(uHaze * uSkyGain * 0.62, dome(-V, 6.0), 0.3)"} + uSunCol * 0.1 * pow(max(0.0, dot(-V, uSun)), 7.0);
   gl_FragColor = vec4(mix(col, air, fog), 1.0);
 }`;
 
@@ -198,7 +202,7 @@ async function stack(names: string[], size: number, gl: THREE.WebGLRenderer) {
   const t = new THREE.DataArrayTexture(data, size, size, names.length);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.generateMipmaps = true; t.anisotropy = 8; t.needsUpdate = true;
+  t.generateMipmaps = true; t.anisotropy = LITE ? 4 : 8; t.needsUpdate = true;
   gl.initTexture(t);
   return t;
 }
@@ -231,7 +235,7 @@ export class City implements World {
   private rain: THREE.LineSegments;
 
   static async load(gl: THREE.WebGLRenderer) {
-    const size = matchMedia("(pointer: coarse)").matches ? 512 : 1024, n = [...Array(12).keys()];
+    const size = LITE ? 512 : 1024, n = [...Array(12).keys()];
     const [col, nrm] = await Promise.all([
       stack([...n.map((i) => `c${i}`), "e0", "e1", "e2"], size, gl), stack(n.map((i) => `n${i}`), size, gl), sky(0, gl),
     ]);
@@ -242,15 +246,14 @@ export class City implements World {
 
   private constructor(private gl: THREE.WebGLRenderer) {
     const heaven = new THREE.Mesh(new THREE.SphereGeometry(10, 48, 32), new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthTest: false, depthWrite: false, uniforms: uniforms(), fragmentShader: HEAVEN,
-      vertexShader: "varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0); }",
+      side: THREE.BackSide, depthWrite: false, uniforms: uniforms(), fragmentShader: HEAVEN, vertexShader: DOME_VERT,
     }));
-    heaven.renderOrder = -1; heaven.frustumCulled = false; heaven.userData.air = true;
-    const r = mulberry(77), rigid = photo(false), far = (g: THREE.BufferGeometry, cap: number) => new Pool(this.group, g, rigid, cap);
+    behind(heaven).userData.air = true;
+    const r = mulberry(77), rigid = photo(false), far = (g: THREE.BufferGeometry, cap: number) => { const p = new Pool(this.group, g, rigid, cap); p.cull = true; return p; };
     this.rain = this.addRain(r);
     this.group.add(heaven, this.hero.root, this.rain);
     this.pools = {
-      ...parts(this.group, CITY_KIT, photo, 420), flyover: far(flyover(), 100),
+      ...parts(this.group, CITY_KIT, photo, 420, { strip: 0.08, car: 0.1 }), flyover: far(flyover(), 100),
       ...Object.fromEntries([0, 1, 2, 3, 4, 5].map((v) => [`tower${v}`, far(tower(v), 110)])),
       beam: new Pool(this.group, cone(), beam(), 160), flare: new Pool(this.group, new THREE.PlaneGeometry(1, 1), flare(), 900),
     } as World["pools"];
@@ -259,11 +262,12 @@ export class City implements World {
 
     // four cities, each standing on its own ground, meet round the tracks
     for (let side = 0; side < 4; side++) for (let row = 0; row < 13; row++) for (let k = -2; k <= 2; k++) {
-      if (r() < (k === 0 ? 0.24 : 0.3)) continue;
-      const u = k * 38 + (r() - 0.5) * 9, near = Math.max(17, Math.abs(u) * 0.95 - 6);
-      this.blocks.push({ side, u, z: row * (PERIOD / 13) + (r() - 0.5) * 7, top: near + r() * r() * 58 + (k === 0 ? 3 : 0), kind: Math.floor(r() * 6), seed: r(), turn: Math.floor(r() * 4) });
+      if (r() < (k === 0 ? 0.55 : 0.3)) continue;
+      // nothing hangs right over the tracks: the nearest roofs are a street away, and the few straight across far off
+      const u = k * 38 + (r() - 0.5) * 9, near = k === 0 ? 95 : Math.max(17, Math.abs(u) * 0.95 - 6);
+      this.blocks.push({ side, u, z: row * (PERIOD / 13) + (r() - 0.5) * 7, top: near + r() * r() * 58, kind: Math.floor(r() * 6), seed: r(), turn: Math.floor(r() * 4) });
     }
-    for (let i = 0; i < 4; i++) { const a = 0.78 + (i / 4) * 6.283, d = 25 + r() * 12; this.lines.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, angle: i * (Math.PI / 2) + (r() < 0.5 ? 0 : Math.PI / 2), speed: (r() < 0.5 ? -1 : 1) * (12 + r() * 12), seed: Math.floor(r() * 900) }); }
+    for (let i = 0; i < 4; i++) { const a = 0.78 + (i / 4) * 6.283, d = 25 + r() * 12; this.lines.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, angle: (i + 1) * (Math.PI / 2), speed: (r() < 0.5 ? -1 : 1) * (12 + r() * 12), seed: Math.floor(r() * 900) }); }
   }
 
   private addRain(r: () => number) {
@@ -318,9 +322,9 @@ export class City implements World {
     const m = new THREE.Matrix4(), base = new THREE.Matrix4(), step = new THREE.Matrix4(), child = new THREE.Matrix4(), tall = [96, 91, 102, 81, 90, 112];
     for (const b of this.blocks) {
       const z = mod(b.z + s, PERIOD) - PERIOD + 60;
-      // up is towards the tracks: the foot is far outside
-      m.makeRotationZ((b.side * Math.PI) / 2).multiply(step.makeTranslation(b.u, -b.top - tall[b.kind], z)).multiply(child.makeRotationY((b.turn * Math.PI) / 2));
-      this.pools[`tower${b.kind}`].add(bendRigid(m, 0, m, true), b.seed);
+      // up is towards the tracks: the foot is far outside. A house follows the shaft by its roof, the end that is near
+      m.makeRotationZ((b.side * Math.PI) / 2).multiply(step.makeTranslation(b.u, -b.top, z)).multiply(child.makeRotationY((b.turn * Math.PI) / 2));
+      this.pools[`tower${b.kind}`].add(bendRigid(m, 0, m, true, true).multiply(step.makeTranslation(0, -tall[b.kind], 0)), b.seed);
     }
     for (const l of this.lines) {
       base.makeRotationZ(l.angle).setPosition(l.x, l.y, 0);

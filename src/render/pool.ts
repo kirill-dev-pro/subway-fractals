@@ -1,20 +1,47 @@
 import * as THREE from "three";
+import { coarse } from "./geo";
 import type { Hero } from "./hero";
+
+const ball = new THREE.Sphere();
 
 /** Many copies of one mesh, listed anew every frame. */
 export class Pool {
+  /** What the camera sees and where it is; the stage sets both before the frame is listed. */
+  static readonly view = new THREE.Frustum();
+  static readonly eye = new THREE.Vector3();
   readonly mesh: THREE.InstancedMesh;
+  /** Copies out of sight are left out. Only for things placed as they are drawn, and that cast no shadow into the picture. */
+  cull = false;
+  /** A plainer twin for the copies that look smaller than `under`: their size over their distance. */
+  far: Pool | null = null;
+  under = 0;
   private fx: THREE.InstancedBufferAttribute;
   private n = 0;
+  private size: THREE.Sphere;
   constructor(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, private cap: number, readonly curved = false, readonly casts = false) {
     this.mesh = new THREE.InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.fx = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute("aFx", this.fx);
+    geo.computeBoundingSphere();
+    this.size = geo.boundingSphere!;
     this.mesh.frustumCulled = false;
     parent.add(this.mesh);
   }
-  add(m: THREE.Matrix4, seed = 0, lamps = 1, bright = 1) {
+  /** Gives the pool a twin made of `geo` for what is far. */
+  plain(geo: THREE.BufferGeometry, under: number) {
+    this.far = new Pool(this.mesh.parent!, geo, this.mesh.material as THREE.Material, this.cap, this.curved);
+    this.under = under;
+    return this.far;
+  }
+  add(m: THREE.Matrix4, seed = 0, lamps = 1, bright = 1): void {
+    if (this.cull || this.far) {
+      const e = m.elements;
+      ball.center.copy(this.size.center).applyMatrix4(m);
+      ball.radius = this.size.radius * Math.hypot(e[0], e[1], e[2]);
+      if (this.cull && !Pool.view.intersectsSphere(ball)) return;
+      if (this.far && ball.radius < this.under * ball.center.distanceTo(Pool.eye)) return this.far.add(m, seed, lamps, bright);
+    }
     if (this.n >= this.cap) return;
     m.toArray(this.mesh.instanceMatrix.array as Float32Array, this.n * 16);
     this.fx.setXYZ(this.n++, seed, lamps, bright);
@@ -39,13 +66,15 @@ export type Part = keyof typeof PARTS;
 export type Kit = Record<Part, () => THREE.BufferGeometry>;
 const RIGID: Part[] = ["car", "nose", "tail"];
 
-export function parts(parent: THREE.Object3D, kit: Kit, material: (curved: boolean) => THREE.Material, cars = PARTS.car): Record<Part, Pool> {
-  const rigid = material(false), curved = material(true), out = {} as Record<Part, Pool>;
+/** The pools of a kit. `plain` names the parts that get a plainer twin when they look smaller than the number given. */
+export function parts(parent: THREE.Object3D, kit: Kit, material: (curved: boolean) => THREE.Material, cars = PARTS.car, plain: Partial<Record<Part, number>> = {}): Record<Part, Pool> & Record<string, Pool> {
+  const rigid = material(false), curved = material(true), out = {} as Record<string, Pool>;
   for (const name of Object.keys(PARTS) as Part[]) {
     const stiff = RIGID.includes(name);
     out[name] = new Pool(parent, kit[name](), stiff ? rigid : curved, name === "car" ? cars : PARTS[name], !stiff, true);
+    if (plain[name]) out[`${name}Far`] = out[name].plain(coarse(kit[name]), plain[name]);
   }
-  return out;
+  return out as Record<Part, Pool> & Record<string, Pool>;
 }
 
 export type Grade = "tunnel" | "wind" | "city";
