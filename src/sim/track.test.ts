@@ -117,4 +117,4 @@ test("no deck ends without a way off it", () => {
   }
   expect(found).toEqual([]);
   expect(crashes).toBeLessThan(6);
-}, 60_000);
+}, 180_000); // 40–60 s on a CI runner, 15 s here
