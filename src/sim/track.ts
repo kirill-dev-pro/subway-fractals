@@ -284,8 +284,8 @@ export class Track implements Ground {
       }
     }
     if (beat) {
-      // every move is asked for on a beat of the music: four beats apart while it is being learnt, then two, then one, and never closer
-      const gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0, 0.6 - 2 * ease)], [2, 1.3 - 0.5 * ease], [1, 2.2 * ease]]);
+      // every move is asked for on a beat of the music: four beats apart at first, then mostly two, and never closer than two
+      const gap = hint ? (this.script.length > 3 ? 4 : 2) : this.pick<number>([[4, Math.max(0.25, 1 - ease)], [2, 0.3 + ease]]);
       while (g.t < at + gap * BEAT - 1e-9) this.walk();
       g.events.length = 0;
       return this.sync(BEAT);

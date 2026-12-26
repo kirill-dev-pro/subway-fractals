@@ -1,0 +1,4 @@
+# Your own music for the "Плейлист" run goes here: mp3, m4a, aac, ogg, opus, flac, wav.
+# Nothing in this folder is ever committed.
+*
+!.gitignore

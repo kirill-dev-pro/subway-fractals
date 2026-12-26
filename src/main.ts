@@ -1,28 +1,32 @@
 import { Sound } from "./audio";
-import { judge, type Move, Music, PARTS } from "./music/score";
+import { Player, Playlist } from "./music/deck";
+import { judge, type Move, Music, PARTS, WINDOW } from "./music/score";
 import { Stage } from "./render/scene";
 import { DT, speedAt } from "./sim/frame";
 import { near } from "./sim/obstacle";
 import { BEAT, CHARGE, type Input, Runner, type RunnerEvent } from "./sim/runner";
 import { type Hint, type Mode, Pilot, Track } from "./sim/track";
+import { store } from "./store";
 
 type Screen = "menu" | "run" | "over" | "paused";
+/** A kind of run. "list" is a run by the beat to one's own recordings: the same track and moves, another clock and another sound. */
+type Play = Mode | "list";
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const store = {
-  get: (k: string) => { try { return localStorage.getItem(`subway-fractals.${k}`); } catch { return null; } },
-  set: (k: string, v: string) => { try { localStorage.setItem(`subway-fractals.${k}`, v); } catch { /* private window */ } },
-};
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 0 });
 const SECTOR = 1000;
 /** Running alone brings the board in this many seconds; moves made in time bring it sooner. */
 const BOARD_IN = 40;
 const IN_TIME = 3; // charge for a move made on the beat
-const MODES: Mode[] = ["notes", "coins", "beat"];
+const MODES: Play[] = ["notes", "coins", "beat", "list"];
 /** The order the parts of the music come in when the run itself brings them: bass, cymbals, chords, arpeggio, voice, bells. */
 const ORDER = [0, 1, 3, 2, 4, 5];
 const COINS_A_PART = 12;
 /** In a run by the beat the clock itself goes slowly at first and quickens with the way: the music, the trains and the runner all with it. */
-const tempoAt = (mode: Mode, s: number) => (mode === "beat" ? 0.72 + 0.6 * (1 - Math.exp(-s / 2800)) : 1);
+const tempoAt = (mode: Play, s: number) => (mode === "beat" ? 0.72 + 0.6 * (1 - Math.exp(-s / 2800)) : 1);
+/** A recording starts this much slower than it was made, like a record put on, and is at its own speed in a couple of seconds. */
+const SLOW = 0.8;
+/** A blow takes this much of that back; it comes again as quickly. */
+const BLOW = 0.6;
 
 /** The city is four megabytes of pictures; until they are here there is nothing to show. */
 async function load() {
@@ -44,10 +48,16 @@ async function load() {
 }
 const stage = await load();
 const music = new Music(), sound = new Sound(music);
+const list = new Playlist();
+let player: Player | null = null;
 const touch = matchMedia("(pointer: coarse)").matches;
 
 let screen: Screen = "menu";
-let mode: Mode = MODES.find((m) => m === store.get("mode")) ?? "notes";
+let mode: Play = MODES.find((m) => m === store.get("mode") && (m !== "list" || list.decks.length > 0)) ?? "notes";
+/** A run where moves are quick and the music is what the runner earns. */
+const byBeat = () => mode === "beat" || mode === "list";
+/** The recording's own pace against the run's beat, and how near its own speed it plays, 0 to 1. */
+let pace = 1, spun = 0;
 /** How fast the run's clock goes against the wall's; how many parts and steps of parts the runner has earned by the beat; coins taken one after another. */
 let tempo = 1, layers = 0, row = 0, rowAt = 0;
 let track!: Track, runner!: Runner, pilot: Pilot | null = null;
@@ -55,14 +65,19 @@ let sector = 0, heralded = 0, time = 0, bank = 0, phase = 0, deadFor = 0, slowmo
 let learned = store.get("learned") === "1";
 /** Moves in time running, in time in all, made in all; and the last key, until its move is heard. */
 let streak = 0, hits = 0, moves = 0, riding = false;
-let timed: { on: boolean; step: number; until: number } | null = null;
+let timed: { on: boolean; off: number; step: number; until: number; key: Input } | null = null;
 
 function show(s: Screen) { screen = s; document.body.dataset.screen = s; }
 
 function begin(demo: boolean, seed = (Math.random() * 2 ** 31) | 0) {
-  track = new Track(seed, mode);
+  player?.reset(runner ? runner.t + bank : undefined); // a recording that was playing goes on from here when its turn comes
+  track = new Track(seed, mode === "list" ? "beat" : mode);
   runner = new Runner(track);
-  tempo = tempoAt(mode, 0); layers = row = 0;
+  layers = row = 0; spun = 0;
+  pace = mode === "list" && list.now?.ready ? BEAT / list.now.gap : 1;
+  tempo = mode === "list" ? pace * SLOW : tempoAt(mode, 0);
+  sound.own = mode !== "list";
+  if (!demo && mode === "list" && list.now?.ready) player?.play(list.now, 0);
   pilot = demo ? new Pilot(track, runner) : null;
   sector = heralded = 0; bank = 0; phase = 0; deadFor = 0; slowmo = 1; built = 0;
   streak = hits = moves = 0; timed = null; riding = false;
@@ -74,7 +89,9 @@ function begin(demo: boolean, seed = (Math.random() * 2 ** 31) | 0) {
 
 function start() {
   if (screen === "run") return;
+  if (mode === "list" && !list.now?.ready) return; // its beats are still being found
   sound.wake();
+  if (mode === "list") player ??= new Player(sound.context!, sound.muted);
   begin(false);
   sound.reset();
   show("run");
@@ -96,7 +113,7 @@ function finish(cause: "crash" | "void") {
   const total = Math.round(runner.score), best = Number(store.get(key) ?? 0);
   $("cause").textContent = cause === "void" ? "Обрыв" : "Удар";
   $("total").textContent = number.format(total);
-  const made = mode === "coins" ? `монет ${number.format(runner.coins)}` : `в такт ${hits} из ${moves}` + (mode === "beat" ? `, темп ${bpm()}` : `, нот ${runner.notes}`);
+  const made = mode === "coins" ? `монет ${number.format(runner.coins)}` : `в такт ${hits} из ${moves}` + (mode === "beat" ? `, темп ${bpm()}` : mode === "list" ? "" : `, нот ${runner.notes}`);
   $("stats").textContent = `${number.format(runner.s)} м, ${made}. ` + (total > best ? "Это рекорд" : `Рекорд ${number.format(best)}`);
   if (total > best) store.set(key, String(total));
   if (runner.s > 420) { learned = true; store.set("learned", "1"); }
@@ -107,7 +124,7 @@ function finish(cause: "crash" | "void") {
 function press(key: Input) {
   if (screen !== "run" || runner.dead) return;
   const heard = runner.t + bank + ((performance.now() - last) / 1000 - sound.latency) * slowmo * tempo;
-  timed = { ...judge(heard), until: performance.now() + 250 };
+  timed = { ...judge(heard), until: performance.now() + 250, key };
   runner.press(key);
   drain(); // the move is heard at once, not a frame later
 }
@@ -122,9 +139,14 @@ function beat(voice: Move, pan = 0) {
   if (made.on) {
     streak++; hits++;
     runner.gain(IN_TIME, 10 + 5 * Math.min(streak, 8));
-    music.keep(voice, made.step, pan);
-    if (mode === "beat" && streak % 3 === 0) layer(1);
-  } else { streak = 0; if (mode === "beat") layer(-2); }
+    if (byBeat() && made.step % 4 === 0) {
+      // the move the track asked for on this beat, if this is the one: its sign flares, the brighter the nearer the beat
+      const reach = speedAt(runner.s) * BEAT * 0.5, asked = track.actions.find((a) => a.input === made.key && Math.abs(a.s - runner.s) < reach);
+      if (asked) stage.hit(asked, 1 - Math.abs(made.off) / WINDOW);
+    }
+    if (mode !== "list") music.keep(voice, made.step, pan);
+    if (byBeat() && streak % 3 === 0) layer(1);
+  } else { streak = 0; if (byBeat()) layer(-2); }
   stage.beat(made.on);
   sound.move(voice, made.on, pan);
   groove(made.on);
@@ -133,6 +155,7 @@ function beat(voice: Move, pan = 0) {
 /**
  * In a run by the beat the music is what the runner has earned: every third move in time brings a part
  * in or on, a move out of time takes two steps away. When all is in, the parts change their tunes.
+ * A recording has no parts to bring and is never made quieter or duller: there the steps are only seen.
  */
 function layer(by: number) {
   const to = Math.max(0, Math.min(ORDER.length * 3, layers + by));
@@ -159,7 +182,7 @@ function hear(e: RunnerEvent) {
     }
     case "land": stage.shake = Math.max(stage.shake, 0.12); if (!pilot) sound.land(); break;
     case "denied": timed = null; if (!pilot) sound.denied(); break;
-    case "stumble": stage.shake = 0.8; streak = 0; groove(false); if (mode === "beat" && !pilot) layer(-2); if (!pilot) sound.stumble(); break;
+    case "stumble": stage.shake = 0.8; streak = 0; groove(false); if (byBeat() && !pilot) layer(-2); if (mode === "list") spun = Math.max(0, spun - BLOW); if (!pilot) sound.stumble(); break;
     case "blast": stage.wave(runner); stage.flash = 0.14; stage.shake = 1.2; slowmo = 0.3; if (!pilot) sound.blast(); break;
     case "die": stage.die(e.cause, runner); if (pilot) begin(true); else { sound.crash(e.cause === "void"); finish(e.cause); } break;
   }
@@ -216,7 +239,7 @@ function paint() {
   const full = runner.charge >= CHARGE;
   if (hud.charge.parentElement!.classList.toggle("full", full) === full) $("charge-label").textContent = full ? "Доска: спасёт один раз" : "До доски";
   hud.groove.style.setProperty("--b", Math.exp(-(((runner.t + bank) / BEAT) % 1) * 5).toFixed(2));
-  const more = mode === "coins" ? number.format(runner.coins) : mode === "beat" ? `${bpm()} уд/мин` : "";
+  const more = mode === "coins" ? number.format(runner.coins) : mode === "beat" ? `${bpm()} уд/мин` : mode === "list" ? ((player?.deck ?? list.now)?.name ?? "") : "";
   if (more !== shown) { shown = more; (mode === "coins" ? hud.coins : hud.tempo).textContent = more; }
 }
 /** Which parts of the music are in, and how far. */
@@ -245,7 +268,13 @@ function frame(now: number) {
   time += real;
   hint();
   slowmo += (1 - slowmo) * (1 - Math.exp(-real * 5));
-  tempo = tempoAt(mode, runner.s);
+  if (mode === "list") {
+    // the clock goes at the recording's pace; another recording's pace is come to, not jumped to
+    const deck = (!pilot && player?.deck) || list.now;
+    pace += ((deck?.ready ? BEAT / deck.gap : 1) - pace) * (1 - Math.exp(-real / 0.3));
+    spun += (1 - spun) * (1 - Math.exp(-real * 1.2));
+    tempo = pace * (SLOW + (1 - SLOW) * spun);
+  } else tempo = tempoAt(mode, runner.s);
   const rate = slowmo * tempo, dt = real * (runner.dead ? 0.35 : rate);
 
   if (runner.s >= built) { track.extend(runner.s); built = runner.s + 8; }
@@ -272,6 +301,13 @@ function frame(now: number) {
 
   const depth = Math.floor(runner.s / SECTOR), t = runner.t + bank;
   if (!pilot && Math.floor((runner.s + speedAt(runner.s) * 2.4) / SECTOR) > heralded) { heralded++; sound.season(); } // heard coming
+  // a recording plays to its end, whatever the light; then the next one comes in on a beat, or the same one from its start
+  if (mode === "list" && player && !pilot && !runner.dead && player.left(t) < 3) {
+    const next = (list.next?.ready && list.next) || list.now!;
+    player.play(next, Math.floor(t / BEAT) + 2);
+    list.now = next;
+    void list.prepare().catch(() => {});
+  }
   sector = Math.max(sector, depth); // the light changes by itself and is heard coming: no word is put over the picture
   stage.setLight(runner.s / SECTOR, 1 - Math.exp(-real * 5));
   menu += ((screen === "menu" ? 1 : 0) - menu) * (1 - Math.exp(-real * 3));
@@ -279,6 +315,7 @@ function frame(now: number) {
   music.follow(t);
   const live = screen === "run";
   sound.tick(t, rate, { live, dead: runner.dead, hunted: runner.hunted > 0, streak, rain: stage.rain, board, stride: runner.grounded && runner.slide <= 0 }, real);
+  player?.tick(t, rate, { live: live && mode === "list" && !pilot, dead: runner.dead });
   const s = runner.dead ? runner.s : runner.s + speedAt(runner.s) * bank;
   stage.render({ track, runner, music, s, t, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time, screen === "run" ? real : 0);
   if (screen === "run") paint();
@@ -322,15 +359,52 @@ window.addEventListener("pointercancel", () => { from = null; });
 
 function mute() {
   sound.setMuted(!sound.muted);
+  player?.mute(sound.muted);
   $("mute").setAttribute("aria-pressed", String(sound.muted));
   store.set("muted", sound.muted ? "1" : "");
 }
 for (const m of MODES) {
   const pick = $<HTMLInputElement>(`mode-${m}`);
   pick.checked = m === mode;
-  pick.onchange = () => { if (screen !== "menu" || !pick.checked) return; mode = m; store.set("mode", m); document.body.dataset.mode = m; begin(true); };
+  pick.onchange = () => { if (screen !== "menu" || !pick.checked) return; mode = m; store.set("mode", m); document.body.dataset.mode = m; begin(true); songs(); };
 }
 document.body.dataset.mode = mode;
+
+// --- one's own recordings ---
+
+const SONGS = $("songs");
+/** The recordings to choose from, each with its tempo once its beats are found. */
+function chips() {
+  SONGS.replaceChildren(...list.decks.map((d) => {
+    const li = document.createElement("li"), label = document.createElement("label"), box = document.createElement("input"), name = document.createElement("span"), about = document.createElement("small");
+    box.type = "checkbox"; box.checked = !d.failed && list.picked(d); box.disabled = d.failed;
+    box.onchange = () => { list.pick(d, box.checked); songs(); };
+    name.textContent = d.name;
+    about.textContent = d.failed ? "не читается" : d.bpm ? `${Math.round(d.bpm)} уд/мин` : "";
+    label.append(box, name, about); li.append(label);
+    return li;
+  }));
+}
+/** The one that plays first is read, and the run waits for it; the next one is read behind the menu. */
+function songs() {
+  const button = $<HTMLButtonElement>("start"), note = $("note");
+  if (mode !== "list") { button.disabled = false; note.textContent = ""; return; }
+  chips();
+  const first = list.now, here = () => mode === "list" && screen === "menu";
+  button.disabled = !first?.ready;
+  note.textContent = !list.decks.length ? "Положи свою музыку в папку tracks рядом с игрой: mp3, m4a, flac, ogg или wav" : !first ? "Ни один трек не читается" : first.ready ? "" : `Ищу доли: ${first.name}…`;
+  if (!first) return;
+  const was = first.ready;
+  list.prepare().then(
+    () => {
+      if (!here()) return;
+      if (!was) { begin(true); songs(); } // the picture behind the menu goes at its pace now
+      list.next?.load().then(() => { if (here()) chips(); }, () => { if (here()) chips(); });
+    },
+    () => { if (here()) songs(); }, // this one cannot be read: the next one is tried
+  );
+}
+$<HTMLElement>("pick-list").hidden = !list.decks.length && !import.meta.env.DEV;
 $("leave").onclick = leave;
 $("leave-paused").onclick = leave;
 $("start").onclick = start;
@@ -345,11 +419,13 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) pause
 window.addEventListener("blur", pause); // a run does not go on behind another window
 
 begin(true);
+songs();
 if (import.meta.env.DEV) {
   // for looking at a given place: __game.jump(seed, metres) runs there by itself
   Object.assign(window, { __game: {
-    get runner() { return runner; }, get track() { return track; }, stage, music, sound,
-    mode(m: Mode) { mode = m; document.body.dataset.mode = m; },
+    get runner() { return runner; }, get track() { return track; }, stage, music, sound, list,
+    get player() { return player; }, get tempo() { return tempo; },
+    mode(m: Play) { mode = m; document.body.dataset.mode = m; },
     jump(seed: number, metres: number, screenName: Screen = "run") {
       begin(true, seed); show(screenName);
       while (runner.s < metres && !runner.dead) {

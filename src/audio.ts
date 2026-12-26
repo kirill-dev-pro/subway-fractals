@@ -11,6 +11,9 @@ type Shape = [type: OscillatorType, ratio: number, level: number, detune: number
  */
 export class Sound {
   muted = false;
+  /** Whether the music is the game's own. Over somebody's recording only the runner's moves and the city are heard, and nothing that has a pitch. */
+  own = true;
+  private owned = true;
   private ctx: BaseAudioContext | null = null;
   private out!: GainNode;
   private bus!: GainNode; // all the music
@@ -31,6 +34,9 @@ export class Sound {
   private state = 0; // 1 after a blow, 2 when the run is over
 
   constructor(private music: Music) {}
+
+  /** What everything sounds through, once there is sound. */
+  get context() { return this.ctx; }
 
   /** Seconds between asking for a sound and hearing it; a move is judged by what was heard. */
   get latency() {
@@ -236,10 +242,11 @@ export class Sound {
       if (this.cursor * STEP < t - 0.03 || this.cursor * STEP > t + 1) this.cursor = Math.ceil(t / STEP); // a run begins, or a frame took too long
       for (; this.cursor * STEP < t + 0.1 * rate; this.cursor++) {
         const at = Math.max(now, now + (this.cursor * STEP - t) / rate); // never before now: a step a frame late is played at once
-        this.schedule(this.cursor, at);
+        if (this.own) this.schedule(this.cursor, at);
         if (s.stride && !s.board) this.hiss("bandpass", 2600, 1500, 0.05, this.cursor % 2 ? 0.05 : 0.075, { at, q: 0.8, pan: this.cursor % 2 ? 0.15 : -0.15 }); // gravel underfoot, in time
       }
     }
+    if (this.own !== this.owned) { this.owned = this.own; this.duck.gain.cancelScheduledValues(now); this.duck.gain.setTargetAtTime(this.own ? 1 : 0, now, 0.05); }
     // in time the music is bright, a move out of time shuts it for a moment, a blow for as long as it hurts
     this.dull = Math.max(0, this.dull - dt);
     this.open += (Math.min(1, s.streak / 4) - this.open) * (1 - Math.exp(-dt * 3));
@@ -250,8 +257,8 @@ export class Sound {
     if (state !== this.state) this.tape([0, -40, -1700][state], state === 2 ? 0.7 : 0.1);
     this.state = state;
     if (!s.live || s.dead) this.pad.gate.gain.setTargetAtTime(1, now, 0.1);
-    this.rain.gain.setTargetAtTime(0.16 * s.rain * (0.8 + 0.2 * Math.sin(now * 0.5)), now, 0.5);
-    this.hover.gain.setTargetAtTime(s.board && s.live && !s.dead ? 0.05 : 0, now, 0.15);
+    this.rain.gain.setTargetAtTime((this.own ? 0.022 : 0.012) * s.rain * (0.8 + 0.2 * Math.sin(now * 0.5)), now, 0.5); // far under the music: it is seen more than heard, and the music is as loud in the rain as out of it
+    this.hover.gain.setTargetAtTime(s.board && s.live && !s.dead ? (this.own ? 0.05 : 0.025) : 0, now, 0.15);
   }
 
   /** The tape slows: everything that is held sinks by so many hundredths of a semitone. */
@@ -283,8 +290,8 @@ export class Sound {
       this.blip("sine", 120, 70, 0.09, 0.28, 0, this.out, pan);
       return this.hiss("lowpass", 700, 300, 0.08, 0.3, { pan });
     }
-    this.drum(voice, c.currentTime, on ? 1 : 0.6, pan, on ? this.bus : this.out);
-    if (on) this.bell(pitch(this.chord[[2, 0, 1, 3][this.run++ % 4]] + 24), c.currentTime, 0.3, 0.035, pan); // a note of the chord answers, the next one each time
+    this.drum(voice, c.currentTime, on ? (this.own ? 1 : 0.7) : 0.6, pan, on ? this.bus : this.out);
+    if (on && this.own) this.bell(pitch(this.chord[[2, 0, 1, 3][this.run++ % 4]] + 24), c.currentTime, 0.3, 0.035, pan); // a note of the chord answers, the next one each time
   }
 
   /** A note picked up: its part answers with the chord, upwards, on the next sixteenths. */
@@ -301,7 +308,7 @@ export class Sound {
 
   private riser(len: number) { this.hiss("bandpass", 400, 6000, len, 0.22, { attack: len * 0.8, q: 1.2 }); }
   /** The light changes, and the key with it. */
-  season() { this.riser(2.4); for (const [i, r] of [1, 1.5, 2].entries()) this.blip("triangle", 110 * r, 110 * r, 2.4, 0.07, (this.ctx?.currentTime ?? 0) + 2.2 + i * 0.06, this.room); }
+  season() { this.riser(2.4); if (this.own) for (const [i, r] of [1, 1.5, 2].entries()) this.blip("triangle", 110 * r, 110 * r, 2.4, 0.07, (this.ctx?.currentTime ?? 0) + 2.2 + i * 0.06, this.room); }
 
   /** A coin rings; taken one after another they go up the chord the music is on. */
   coin(row: number) { const c = this.ctx; if (c) this.bell(pitch(this.chord[row % 4] + 36 + 12 * (Math.floor(row / 4) % 2)), c.currentTime, 0.28, 0.045, ((row % 4) - 1.5) * 0.25); }
@@ -309,7 +316,7 @@ export class Sound {
   denied() { this.blip("square", 92, 86, 0.16, 0.1); }
   /** The board comes under the runner's feet, or is spent. */
   board(on: boolean) {
-    if (on) { this.blip("sawtooth", 80, 320, 0.5, 0.12); this.hiss("bandpass", 500, 5000, 0.5, 0.2, { attack: 0.35, q: 2 }); for (const [i, n] of [69, 76, 81].entries()) if (this.ctx) this.bell(pitch(n), this.ctx.currentTime + 0.3 + i * 0.08, 0.7, 0.07, 0); }
+    if (on) { this.blip("sawtooth", 80, 320, 0.5, 0.12); this.hiss("bandpass", 500, 5000, 0.5, 0.2, { attack: 0.35, q: 2 }); for (const [i, n] of [69, 76, 81].entries()) if (this.ctx && this.own) this.bell(pitch(n), this.ctx.currentTime + 0.3 + i * 0.08, 0.7, 0.07, 0); }
     else this.hiss("bandpass", 4000, 300, 0.6, 0.3, { q: 1.5 });
   }
   pass(pan: number, big: boolean) {

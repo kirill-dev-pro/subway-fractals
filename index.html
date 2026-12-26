@@ -32,8 +32,9 @@
         <label><input type="radio" name="mode" id="mode-notes" value="notes" /><b>Ноты</b><span>Поезда на полу, стенах и&nbsp;потолке. Неоновые ноты добавляют музыке партии, движения в&nbsp;такт становятся ударными</span></label>
         <label><input type="radio" name="mode" id="mode-coins" value="coins" /><b>Монеты</b><span>Та&nbsp;же трасса без счёта по&nbsp;долям: монеты показывают путь и&nbsp;заряжают доску</span></label>
         <label><input type="radio" name="mode" id="mode-beat" value="beat" /><b>Такт</b><span>Один путь и&nbsp;три движения. Стрелки приходят ровно на&nbsp;доли; музыка начинается медленно и&nbsp;разгоняется вместе с&nbsp;тобой</span></label>
+        <label id="pick-list"><input type="radio" name="mode" id="mode-list" value="list" /><b>Плейлист</b><span>Бег в&nbsp;такт под свою музыку. Треки играют целиком, один за&nbsp;другим; удар ненадолго замедляет запись</span></label>
       </fieldset>
-      <button id="start" disabled>Бежать</button>
+      <div class="row"><button id="start" disabled>Бежать</button><ul id="songs" aria-label="Что играет"></ul></div>
       <p id="note" role="status">Загружается…</p>
       <dl class="keys">
         <div><dt>← →</dt><dd>Сменить путь<span class="turns">. С&nbsp;крайнего пути&nbsp;— на&nbsp;стену</span></dd></div>

@@ -3,7 +3,7 @@ import type { Music } from "../music/score";
 import { type Face, H, laneAt, laneU, MOD, RIGHT, rollTo, TRAIN_H, UP } from "../sim/frame";
 import { crossAt, near, type Obstacle } from "../sim/obstacle";
 import { BEAT, CHARGE, COIN, type Input, type Runner } from "../sim/runner";
-import { type Track, TURN_LEN } from "../sim/track";
+import { type Action, type Track, TURN_LEN } from "../sim/track";
 import { City } from "./city";
 import type { Pose } from "./hero";
 import { Shadow, SKY } from "./lit";
@@ -24,6 +24,8 @@ const TURNED = Object.fromEntries((["up", "left", "down", "right"] as Input[]).m
 /** `s` is how far the run is, `t` how long it has lasted by its own clock: the one the music is counted on. */
 /** Seconds the light of a blink lasts. */
 const BLINK = 0.22;
+/** Seconds a sign flares for when its move is made in time. */
+const FLARE = 0.32;
 export interface View { track: Track; runner: Runner; music: Music; s: number; t: number; phase: number; menu: number; deadFor: number }
 
 export class Stage {
@@ -44,6 +46,8 @@ export class Stage {
   private hop = 0;
   /** A quick step aside is a blink: she is gone from one track and on the next. Where from and to, and how long ago. */
   private blinks: { x0: number; y0: number; x1: number; y1: number; age: number }[] = [];
+  /** Signs whose moves were made in time: how near the beat, 0 to 1, and for how long each has flared. */
+  private struck = new Map<Action, { near: number; age: number }>();
   private wasU = 0;
   private wasFace = -1;
   private skyRoll = 0; // the sky follows gravity too, only later
@@ -99,6 +103,8 @@ export class Stage {
   }
   /** The runner made a move: in time or not. */
   beat(on: boolean) { this.world.disc.hit(on); if (on) this.pulse = Math.max(this.pulse, 0.16); else this.shake = Math.max(this.shake, 0.3); }
+  /** The move a sign asked for was made in time: the sign flares, the brighter the nearer the beat. `near` is 1 on the beat and 0 at the edge of what is in time. */
+  hit(a: Action, near: number) { this.struck.set(a, { near: Math.max(0, Math.min(1, near)), age: 0 }); this.pulse = Math.max(this.pulse, 0.1 + 0.32 * near * near); }
   /** A quick move was made. It is over at once; what is seen after it is its inertia: she is stretched a little by a jump and pressed down by a slide. */
   moved(kind: "jump" | "slide") { this.pop = kind === "jump" ? 1 : -1; }
   /** A note was picked up. */
@@ -112,7 +118,7 @@ export class Stage {
   reset(runner: Runner) {
     this.roll = this.rollTo = this.skyRoll = (runner.face * Math.PI) / 2;
     this.rollV = this.shake = this.pulse = this.pop = this.tilt = this.hop = 0;
-    this.blinks.length = 0; this.wasFace = -1;
+    this.blinks.length = 0; this.struck.clear(); this.wasFace = -1;
     this.camPos.set(runner.x, runner.y);
     this.fall.set(0, 0, 0);
     this.waveAge = 9;
@@ -428,7 +434,7 @@ export class Stage {
       let lead: number | undefined;
       for (const a of track.actions) {
         const z = s - a.s;
-        if (z > 0.6 || z < -170) continue;
+        if (z > 0.6 || z < -170 || this.struck.has(a)) continue;
         const next = a.s === (lead ??= a.s); // two moves asked for at once are both the next one
         const kind = a.input === "up" ? 0 : a.input === "down" ? 1 : 2, tone = [2, 3, 1][kind];
         this.on(a.face, laneU(a.lane), 1.25, z);
@@ -436,6 +442,18 @@ export class Stage {
         this.pools[`cue${kind}`].add(this.m.multiply(TURNED[a.input]).scale(this.size.setScalar(k)), 0, (next ? 1.25 + 0.8 * kick : 0.55) * k);
         light(x, y, z, next ? 5 : 3.4, tone, (next ? 0.3 + 0.3 * kick : 0.14) * k);
       }
+    }
+    for (const [a, h] of this.struck) {
+      // a sign whose move was made in time does not pass by: it opens out where she is, in a burst as bright as the move was exact
+      if ((h.age += dt) >= FLARE) { this.struck.delete(a); continue; }
+      const k = 1 - h.age / FLARE, p = 0.22 + 0.78 * h.near * h.near, z = Math.min(s - a.s, 0.3);
+      const kind = a.input === "up" ? 0 : a.input === "down" ? 1 : 2, tone = [2, 3, 1][kind];
+      this.on(a.face, laneU(a.lane), 1.25, z);
+      const { x, y } = this.p;
+      this.pools[`cue${kind}`].add(this.m.multiply(TURNED[a.input]).scale(this.size.setScalar(1 + (0.35 + 0.9 * p) * (1 - k * k))), 0, (1.4 + 5 * p) * k * k);
+      light(x, y, z, 2.4 + 3.8 * p, 6, k * k * k * (0.3 + 1.5 * p));
+      light(x, y, z, 1.4 + h.age * (12 + 30 * p), tone, k * k * (0.4 + 1.8 * p), -1);
+      light(x, y, z, 4.5 + 5 * p, tone, k * (0.25 + 1.05 * p));
     }
     const n = UP[runner.face], x = runner.x + n[0] * 0.9, y = runner.y + n[1] * 0.9, ride = this.hero.ride;
     if (ride > 0.5 && !runner.dead) { // what drives the board
