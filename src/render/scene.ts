@@ -9,9 +9,9 @@ import type { Pose } from "./hero";
 import { Shadow, SKY } from "./lit";
 import { TONES } from "./neon";
 import { ease, flareAt, hash, Pool } from "./pool";
-import { Post } from "./post";
+import { Post, SOLID } from "./post";
 import { store } from "../store";
-import { ASKED, DENSITY, LITE, STATS } from "./quality";
+import { ASKED, DENSITY, LITE, STATS, TUNE } from "./quality";
 import { bend, bendRigid, emerged, END, LIGHTS, U } from "./shader";
 
 const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
@@ -61,6 +61,7 @@ export class Stage {
   private bottom = Math.min(1.1, this.top * 0.64); // never so few that pixels show
   private density = ASKED ? this.top : Math.min(this.top, Math.max(this.bottom, Number(store.get("density")) || this.top));
   private slow = 0;
+  private spent = 1 / 60; // how long a picture takes of late, seconds
   private calm = 0; // seconds since pictures last came late
   private tried = Infinity; // seconds since the picture was last made sharper
   private wait = 15; // how long it has to be calm before a sharper picture is tried
@@ -82,14 +83,17 @@ export class Stage {
     this.post = new Post(gl);
     this.scene.add(world.group);
     this.setLight(0, 1);
+    this.solid = Object.values(world.pools).filter((p) => !p.unseen && (p.mesh.material as THREE.ShaderMaterial).fragmentShader?.includes("DEPTH_ONLY")).map((p) => p.mesh);
+    for (const m of this.solid) m.layers.enable(SOLID);
     this.resize();
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight, dpr = this.density;
+    const w = innerWidth, h = innerHeight, dpr = this.density, shown = TUNE.native ? Math.max(dpr, devicePixelRatio) : dpr;
     this.gl.setPixelRatio(1);
-    this.gl.setSize(Math.round(w * dpr), Math.round(h * dpr), false);
-    this.post.size(Math.round(w * dpr), Math.round(h * dpr));
+    this.gl.setSize(Math.round(w * shown), Math.round(h * shown), false);
+    this.post.size(this.made.x = Math.round(w * dpr), this.made.y = Math.round(h * dpr));
+    this.post.crisp.value = Math.min(1.2, (shown / dpr - 1) * 1.1);
     this.camera.aspect = w / h;
   }
 
@@ -103,12 +107,13 @@ export class Stage {
   private pace(lag: number) {
     if (!lag) return;
     this.slow += ((lag > 1 / 45 ? 1 : 0) - this.slow) * 0.02;
+    this.spent += (lag - this.spent) * 0.1;
     this.calm = this.slow < 0.06 ? this.calm + lag : 0;
     this.tried += lag;
     if (this.tried >= 60 && this.tried - lag < 60) this.wait = Math.max(15, this.wait / 2); // it held
     if (this.slow > (this.tried < 8 ? 0.25 : 0.4) && this.density > this.bottom) {
       if (this.tried < 60) { this.wait = Math.min(600, this.wait * 2); this.tried = Infinity; }
-      this.sharpen(-STEP);
+      this.sharpen(-STEP * (this.spent > 1 / 28 ? 3 : this.spent > 1 / 40 ? 2 : 1)); // far too slow: down by more than a step at once
     }
     else if (this.calm > this.wait && this.density < this.top) { this.sharpen(STEP); this.tried = 0; }
   }
@@ -120,7 +125,7 @@ export class Stage {
   }
   /** What the last picture cost, for `?stats=1`. */
   get cost() {
-    const { render } = this.gl.info, size = this.gl.getDrawingBufferSize(new THREE.Vector2());
+    const { render } = this.gl.info, size = this.made;
     return { width: size.x, height: size.y, density: this.density, top: this.top, triangles: render.triangles, calls: render.calls };
   }
 
@@ -200,7 +205,7 @@ export class Stage {
     this.lights(v, time);
     const pools = Object.values(this.pools);
     for (const p of pools) p.flush();
-    this.shadow.render(this.gl, this.scene, pools, this.hero, this.world.group.children.filter((o) => o.userData.air));
+    if (TUNE.shadow) this.shadow.render(this.gl, this.scene, pools, this.hero, this.world.group.children.filter((o) => o.userData.air));
 
     const heart = this.p.setFromMatrixPosition(this.world.disc.mesh.matrix).sub(this.camera.position), away = heart.length();
     U.uHeart.value.set(heart.x / away, heart.y / away, heart.z / away, this.world.disc.reach / away);
@@ -218,8 +223,43 @@ export class Stage {
     this.post.glow.value.copy(U.uGlow.value);
     this.post.expo.value = this.world.expo;
     this.post.rush.value += ((runner.dead ? 0 : 1 - calm * 0.7) - this.post.rush.value) * ease(5, dt);
-    this.post.render(this.scene, this.camera, new THREE.Vector2(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5));
+    this.post.render(this.scene, this.camera, this.sunAt.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5), this.solid);
   }
+  private sunAt = new THREE.Vector2();
+  /** The size the scene is made in; the screen may be shown a larger picture of it. */
+  private made = new THREE.Vector2();
+  /** The track, the trains and the houses: all that hides what lies behind it. */
+  private solid: THREE.Mesh[] = [];
+
+  /** For the probe: the picture is made as `TUNE` says now, with `density` pixels to a point of the page. */
+  tune(density = this.density) {
+    this.density = Math.min(devicePixelRatio, density);
+    this.post.remake();
+    for (const m of this.solid) {
+      const mat = m.material as THREE.ShaderMaterial;
+      if (!!mat.defines.PLAIN !== TUNE.plain) { if (TUNE.plain) mat.defines.PLAIN = 1; else delete mat.defines.PLAIN; mat.needsUpdate = true; }
+      m.layers.set(TUNE.things ? 0 : 2); if (TUNE.things) m.layers.enable(SOLID);
+    }
+    this.resize();
+  }
+  /** For the probe: the last picture made again without the pass for depth and with it; the share of its pixels that came out otherwise. */
+  differs() {
+    const c = this.gl.getContext(), w = c.drawingBufferWidth, h = c.drawingBufferHeight, was = TUNE.pre;
+    const shot = (pre: boolean) => { TUNE.pre = pre; this.post.render(this.scene, this.camera, this.sunAt, this.solid); const px = new Uint8Array(w * h * 4); c.readPixels(0, 0, w, h, c.RGBA, c.UNSIGNED_BYTE, px); return px; };
+    const a = shot(false), b = shot(true);
+    TUNE.pre = was;
+    let n = 0;
+    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
+    return n / (w * h);
+  }
+  /** For the probe: what draws the picture, as the browser names it. */
+  get chip() {
+    const c = this.gl.getContext(), names = c.getExtension("WEBGL_debug_renderer_info");
+    return String(names ? c.getParameter(names.UNMASKED_RENDERER_WEBGL) : c.getParameter(c.RENDERER));
+  }
+  /** For the probe: waits until the picture is really made, and not only asked for. */
+  finish() { const c = this.gl.getContext(); c.readPixels(0, 0, 1, 1, c.RGBA, c.UNSIGNED_BYTE, this.dot); }
+  private dot = new Uint8Array(4);
   private get pools() { return this.world.pools; }
   private get hero() { return this.world.hero; }
 

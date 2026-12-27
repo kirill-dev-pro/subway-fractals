@@ -185,7 +185,7 @@ export const screened = { blending: THREE.CustomBlending, blendEquation: THREE.A
 /** A sky is drawn after everything solid and behind it, so only the part that shows is worked out. */
 export const DOME_VERT = /* glsl */ `varying vec3 vD;
   void main() { vD = position; gl_Position = (projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0)).xyww; }`;
-export function behind(sky: THREE.Mesh) { sky.renderOrder = 1; sky.frustumCulled = false; return sky; }
+export function behind(sky: THREE.Mesh) { sky.renderOrder = 1e6; sky.frustumCulled = false; return sky; }
 
 /** Cones of light in front of headlights. */
 export const cone = () => new THREE.CylinderGeometry(0.75, 4.2, 26, 20, 1, true).rotateX(-Math.PI / 2).translate(0, 0, 13);

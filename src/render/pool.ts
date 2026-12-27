@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { coarse, shaded } from "./geo";
+import { TUNE } from "./quality";
 
 const ball = new THREE.Sphere();
 /** How far from the eye a shadow can still fall into the picture: the sun's own view ends before that. */
@@ -31,6 +32,10 @@ export class Pool {
   private fx: THREE.InstancedBufferAttribute;
   private n = 0;
   private size: THREE.Sphere;
+  /** How far from the eye each copy was listed, and the order they are handed over in. */
+  private away: Float32Array;
+  private order: Uint16Array;
+  private spare: Float32Array;
   constructor(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, private cap: number, readonly curved = false, readonly casts = false) {
     this.mesh = new THREE.InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -38,6 +43,7 @@ export class Pool {
     geo.setAttribute("aFx", this.fx);
     geo.computeBoundingSphere();
     this.size = geo.boundingSphere!;
+    this.away = new Float32Array(cap); this.order = new Uint16Array(cap); this.spare = new Float32Array(cap * 16);
     this.mesh.frustumCulled = false;
     parent.add(this.mesh);
   }
@@ -69,10 +75,32 @@ export class Pool {
       }
     }
     if (this.n >= this.cap) return;
+    const at = m.elements, eye = Pool.eye;
+    this.away[this.n] = Math.hypot(at[12] - eye.x, at[13] - eye.y, at[14] - eye.z);
     m.toArray(this.mesh.instanceMatrix.array as Float32Array, this.n * 16);
     this.fx.setXYZW(this.n++, seed, lamps, bright, far);
   }
+  /**
+   * The nearest copies are drawn first, and the pool that has the nearest copy before the others: what
+   * is drawn later behind them fails the test of depth before its surface is worked out. Listed as they
+   * come, far before near, every pixel of the picture was worked out three times over.
+   */
+  private sort() {
+    const n = this.n, away = this.away, order = this.order;
+    if ((this.mesh.material as THREE.Material).transparent || !TUNE.order) return; // lights are laid over one another: their order is their own
+    let sorted = true, nearest = Infinity;
+    for (let i = 0; i < n; i++) { if (i && away[i] < away[i - 1]) sorted = false; if (away[i] < nearest) nearest = away[i]; }
+    this.mesh.renderOrder = n ? nearest : 0;
+    if (sorted) return;
+    for (let i = 0; i < n; i++) order[i] = i;
+    order.subarray(0, n).sort((a, b) => away[a] - away[b]);
+    for (const [array, size] of [[this.mesh.instanceMatrix.array as Float32Array, 16], [this.fx.array as Float32Array, 4]] as const) {
+      const spare = this.spare; spare.set(array.subarray(0, n * size));
+      for (let i = 0; i < n; i++) { const from = order[i] * size, to = i * size; for (let k = 0; k < size; k++) array[to + k] = spare[from + k]; }
+    }
+  }
   flush() {
+    this.sort();
     this.mesh.count = this.n;
     this.mesh.instanceMatrix.clearUpdateRanges();
     this.mesh.instanceMatrix.addUpdateRange(0, this.n * 16);

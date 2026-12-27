@@ -23,6 +23,7 @@ attribute vec4 aFx; // seed, lamps on, brightness, how far along the track
 uniform vec3 uFx;
 #endif
 varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC; varying float vFar;
+invariant gl_Position; // drawn twice, for depth and for colour: both times to the same place, to the last bit
 ${BEND}
 void main() {
   mat4 m = modelMatrix;

@@ -131,6 +131,12 @@ void main() {
   #ifdef COMES
   if (ign(gl_FragCoord.xy) >= smoothstep(FADE0, FADE1, dist)) discard;
   #endif
+  #ifdef DEPTH_ONLY // drawn for its depth alone: what is left of it after the grains above is all that is asked
+  gl_FragColor = vec4(0.0); return;
+  #endif
+  #ifdef PLAIN
+  gl_FragColor = vec4(pack(vC.rgb * 0.4), 1.0); return;
+  #endif
   vec3 V = -view / dist, N = normalize(vN);
   if (!gl_FrontFacing) N = -N;
   vec3 an = abs(vLN);

@@ -1,7 +1,8 @@
 import { Sound } from "./audio";
 import { type Deck, Player, Playlist } from "./music/deck";
 import { judge, type Move, Music, PARTS, WINDOW } from "./music/score";
-import { STATS } from "./render/quality";
+import { probe } from "./probe";
+import { PROBE, STATS } from "./render/quality";
 import { Stage } from "./render/scene";
 import { DT, speedAt } from "./sim/frame";
 import { near } from "./sim/obstacle";
@@ -318,12 +319,17 @@ function measure(now: number) {
   meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов`;
   said = now; drawn = 0; worst = 0;
 }
+/** The probe makes its own pictures, one after another, and the screen's turn is passed over meanwhile. */
+let probing = PROBE;
 function frame(now: number) {
   requestAnimationFrame(frame);
+  if (!probing) step(now);
+}
+function step(now: number) {
   // a screen that shows 120 pictures a second gets every second one: the same run for half the heat. Behind a menu thirty are enough
   if (!EVERY && now - last < (screen === "run" ? 10.5 : 27)) return;
   // and none at all while the window is not the one in use: the picture behind the menu stands still until it is
-  if (screen !== "run" && !document.hasFocus() && ++unseen > 3) { last = now; return; }
+  if (screen !== "run" && !PROBE && !document.hasFocus() && ++unseen > 3) { last = now; return; }
   if (screen === "run" || document.hasFocus()) unseen = 0;
   const real = Math.min(0.05, (now - last) / 1000);
   last = now;
@@ -487,6 +493,7 @@ window.addEventListener("blur", pause); // a run does not go on behind another w
 
 begin(true);
 songs();
+if (PROBE) void probe(stage, step).then(() => { probing = false; });
 if (import.meta.env.DEV) {
   // for looking at a given place: __game.jump(seed, metres) runs there by itself
   Object.assign(window, { __game: {

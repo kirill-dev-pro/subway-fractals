@@ -1,9 +1,9 @@
 import * as THREE from "three";
-import { LITE } from "./quality";
+import { LITE, TUNE } from "./quality";
 import { UNPACK } from "./shader";
 
 const QUAD = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
-const LEVELS = 5, SAMPLES = LITE ? 2 : 4; // how many times an edge is looked at
+const LEVELS = 5;
 
 const DEPTH = /* glsl */ `uniform sampler2D depth; uniform vec2 px;
 float far(vec2 uv) { float z = texture2D(depth, uv).r * 2.0 - 1.0; return 240.0 / (1200.1 - z * 1199.9); }`; // near 0.1, far 1200
@@ -73,7 +73,7 @@ const FINAL = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays, ao
  * a pixel lies on, walk along it both ways to its ends, and move the pixel across it by as much as
  * the nearer end is close. The grain of the film comes after, or it would be taken for edges.
  */
-const SMOOTH = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float time;
+const SMOOTH = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform vec2 px; uniform float time, crisp;
   ${HASH}
   #define WALK ${LITE ? 6 : 10}
   float light(vec2 at) { return texture2D(t, at).a; }
@@ -105,9 +105,15 @@ const SMOOTH = /* glsl */ `varying vec2 vUv; uniform sampler2D t; uniform vec2 p
       lone = lone * lone * (3.0 - 2.0 * lone); shift = max(shift, lone * lone * 0.6);
       col = texture2D(t, vUv + (flat_ ? vec2(0.0, step_) : vec2(step_, 0.0)) * shift).rgb;
     }
+    // enlarged for a screen finer than the scene, the picture is given back the edge the enlarging took: each pixel is moved away from the mean of those round it
+    col += clamp((m - 0.25 * (n + s + e + w)) * crisp, -0.07, 0.07);
     col += (hash(gl_FragCoord.xy + fract(time) * 61.0) - 0.5) * 0.045 * (1.0 - 0.6 * dot(col, vec3(0.3, 0.6, 0.1)));
     gl_FragColor = vec4(col, 1.0);
   }`;
+
+/** The layer of the things that are solid: drawn for their depth first, when that is asked. */
+export const SOLID = 1;
+const WHITE = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1); WHITE.needsUpdate = true;
 
 /** Bloom, light shafts from the sun, shade in the corners, film, smoothing, grain. */
 export class Post {
@@ -127,6 +133,8 @@ export class Post {
   readonly final: THREE.ShaderMaterial;
 
   private px = { value: new THREE.Vector2() };
+  /** How much the last pass sharpens: nothing while it gives the screen the scene's own pixels. */
+  readonly crisp = { value: 0 };
   readonly rush = { value: 0 };
   readonly expo = { value: 1 };
   readonly glow = { value: new THREE.Color(1, 1, 1) };
@@ -134,7 +142,7 @@ export class Post {
   constructor(private gl: THREE.WebGLRenderer) {
     const rt = () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
     const depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
-    this.scene = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: true, samples: SAMPLES, depthTexture });
+    this.scene = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: true, samples: TUNE.samples, depthTexture });
     for (let i = 0; i < LEVELS; i++) this.mips.push(rt());
     this.rays = [rt(), rt()];
     const pass = (uniforms: Record<string, THREE.IUniform>, fragmentShader: string, extra = {}) =>
@@ -171,7 +179,7 @@ export class Post {
       }`);
     const deep = { depth: { value: depthTexture }, px: this.px }, time = { value: 0 };
     this.corners = pass({ ...deep, lens: { value: new THREE.Vector2(1, 1) } }, CORNERS);
-    this.smooth = pass({ t: { value: this.print.texture }, px: this.px, time }, SMOOTH);
+    this.smooth = pass({ t: { value: this.print.texture }, px: this.px, time, crisp: this.crisp }, SMOOTH);
     this.final = pass({
       ...deep, t: { value: null }, bloom: { value: null }, rays: { value: null }, ao: { value: this.ao.texture }, time,
       pulse: { value: 0 }, red: { value: 0 }, flash: { value: 0 }, dim: { value: 0 }, glow: this.glow, rush: this.rush, expo: this.expo,
@@ -196,15 +204,43 @@ export class Post {
     this.gl.render(this.stage, this.cam);
   }
 
-  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, sun: THREE.Vector2) {
+  /** The scene is given as many looks at an edge as `TUNE.samples` says now. */
+  remake() { if (this.scene.samples !== TUNE.samples) { this.scene.samples = TUNE.samples; this.scene.dispose(); } }
+
+  private bare = new Map<THREE.Material, THREE.ShaderMaterial>();
+  /**
+   * The scene itself. With `TUNE.pre` the solid things are drawn twice: first for their depth alone,
+   * with a shader that does nothing, and then for their colour only where they are the nearest. A
+   * surface is then worked out once for a pixel, however many lie behind one another.
+   */
+  private paint(scene: THREE.Scene, camera: THREE.PerspectiveCamera, solid: THREE.Mesh[]) {
     const gl = this.gl;
     gl.autoClear = true;
-    gl.setRenderTarget(this.scene);
+    if (!TUNE.pre) return gl.render(scene, camera);
+    const kept = solid.map((m) => m.material as THREE.ShaderMaterial);
+    solid.forEach((m, i) => {
+      let b = this.bare.get(kept[i]);
+      if (!b) this.bare.set(kept[i], b = new THREE.ShaderMaterial({ defines: { ...kept[i].defines, DEPTH_ONLY: 1 }, uniforms: kept[i].uniforms, vertexShader: kept[i].vertexShader, fragmentShader: kept[i].fragmentShader, side: kept[i].side, colorWrite: false }));
+      m.material = b;
+    });
+    camera.layers.set(SOLID);
     gl.render(scene, camera);
+    camera.layers.set(0);
+    solid.forEach((m, i) => { m.material = kept[i]; kept[i].depthFunc = THREE.EqualDepth; kept[i].depthWrite = false; });
+    gl.autoClear = false;
+    gl.render(scene, camera);
+    for (const m of kept) { m.depthFunc = THREE.LessEqualDepth; m.depthWrite = true; }
+  }
+
+  render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, sun: THREE.Vector2, solid: THREE.Mesh[]) {
+    const gl = this.gl;
+    if (!TUNE.post) { gl.setRenderTarget(null); this.paint(scene, camera, solid); return; } // for the probe: the scene as it is, no film
+    gl.setRenderTarget(this.scene);
+    this.paint(scene, camera, solid);
     gl.autoClear = false;
     const tall = Math.tan((camera.fov * Math.PI) / 360);
     this.corners.uniforms.lens.value.set(tall * camera.aspect, tall);
-    this.draw(this.corners, this.ao);
+    if (TUNE.ao) this.draw(this.corners, this.ao);
     let from = this.scene;
     this.mips.forEach((m, i) => {
       this.down.uniforms.t.value = from.texture;
@@ -233,7 +269,8 @@ export class Post {
     f.t.value = this.scene.texture;
     f.bloom.value = this.mips[0].texture;
     f.rays.value = this.rays[1].texture;
-    this.draw(this.final, this.print);
-    this.draw(this.smooth, null);
+    f.ao.value = TUNE.ao ? this.ao.texture : WHITE;
+    this.draw(this.final, TUNE.smooth ? this.print : null);
+    if (TUNE.smooth) this.draw(this.smooth, null);
   }
 }
