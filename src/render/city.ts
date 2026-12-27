@@ -301,6 +301,10 @@ async function stack(names: string[], size: number, gl: THREE.WebGLRenderer) {
   gl.initTexture(t);
   return t;
 }
+/** A house a hundred metres tall goes plain a hundred and seventy metres off: what stands on its roof is then a few dots. */
+const TOWER = 0.3;
+/** The face of a train is a quarter the size of a carriage: it goes plain where the carriage behind it does. */
+const NOSE = 0.026;
 const skies: (THREE.Texture | "loading" | undefined)[] = [];
 async function sky(i: number, gl: THREE.WebGLRenderer) {
   if (skies[i]) return;
@@ -353,8 +357,8 @@ export class City {
     this.rain = this.addRain(r);
     this.group.add(heaven, this.hero.root, this.rain);
     this.pools = {
-      ...parts(this.group, CITY_KIT, onTrack, 420, { strip: 0.14, car: 0.1, rim: 0.1, rimLamp: 0.1, joint2: 0.12, ramp: 0.2 }), flyover: far(flyover(), 100),
-      ...Object.fromEntries([0, 1, 2, 3, 4, 5].map((v) => [`tower${v}`, far(tower(v), 110)])),
+      ...parts(this.group, CITY_KIT, onTrack, 420, { strip: 0.14, car: 0.1, nose: NOSE, tail: NOSE, rim: 0.1, rimLamp: 0.1, joint2: 0.12, ramp: 0.2 }), flyover: far(flyover(), 100),
+      ...Object.fromEntries([0, 1, 2, 3, 4, 5].flatMap((v) => { const near = far(tower(v), 110); return [[`tower${v}`, near], [`tower${v}Far`, near.plain(coarse(() => tower(v)), TOWER)]]; })),
       ...Object.fromEntries(TONES.map((_, i) => [`note${i}`, new Pool(this.group, note(i), onTrack(true), 12, true)])),
       coin: new Pool(this.group, coin(), onTrack(true), 110, true), line: new Pool(this.group, line(), onTrack(true), 60, true),
       ...Object.fromEntries([2, 3, 1].map((tone, i) => [`cue${i}`, new Pool(this.group, cue(tone), onTrack(true), 24, true)])), // up, down, aside

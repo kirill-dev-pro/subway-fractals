@@ -10,7 +10,8 @@ import { Shadow, SKY } from "./lit";
 import { TONES } from "./neon";
 import { ease, flareAt, hash, Pool } from "./pool";
 import { Post } from "./post";
-import { DENSITY, LITE } from "./quality";
+import { store } from "../store";
+import { ASKED, DENSITY, LITE, STATS } from "./quality";
 import { bend, bendRigid, emerged, END, LIGHTS, U } from "./shader";
 
 const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
@@ -28,6 +29,8 @@ const BLINK = 0.22;
 const FLARE = 0.32;
 export interface View { track: Track; runner: Runner; music: Music; s: number; t: number; phase: number; menu: number; deadFor: number }
 
+/** How much sharper or softer the picture gets at a time, in pixels to a point of the page. */
+const STEP = 0.25;
 export class Stage {
   readonly gl: THREE.WebGLRenderer;
   readonly post: Post;
@@ -53,8 +56,14 @@ export class Stage {
   private skyRoll = 0; // the sky follows gravity too, only later
   private camPos = new THREE.Vector2(0, -3);
   private waveAge = 9;
-  private quality = 1;
+  /** Pixels of the picture to one point of the page: the most the screen is given, the fewest, and how many now. */
+  private top = Math.min(devicePixelRatio, DENSITY);
+  private bottom = Math.min(1.1, this.top * 0.64); // never so few that pixels show
+  private density = ASKED ? this.top : Math.min(this.top, Math.max(this.bottom, Number(store.get("density")) || this.top));
   private slow = 0;
+  private calm = 0; // seconds since pictures last came late
+  private tried = Infinity; // seconds since the picture was last made sharper
+  private wait = 15; // how long it has to be calm before a sharper picture is tried
   private fall = new THREE.Vector3();
   /** For looking at her from anywhere: turn round her, tilt, distance, height of what is looked at. */
   spy: number[] | null = null;
@@ -69,6 +78,7 @@ export class Stage {
 
   private constructor(gl: THREE.WebGLRenderer, private world: City) {
     this.gl = gl;
+    if (STATS) gl.info.autoReset = false;
     this.post = new Post(gl);
     this.scene.add(world.group);
     this.setLight(0, 1);
@@ -76,18 +86,42 @@ export class Stage {
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio, DENSITY) * this.quality;
+    const w = innerWidth, h = innerHeight, dpr = this.density;
     this.gl.setPixelRatio(1);
     this.gl.setSize(Math.round(w * dpr), Math.round(h * dpr), false);
     this.post.size(Math.round(w * dpr), Math.round(h * dpr));
     this.camera.aspect = w / h;
   }
 
-  /** Gives up sharpness before it gives up smoothness. `lag` is how long the last picture took, or 0 if it was held back on purpose. */
+  /**
+   * Gives up sharpness before it gives up smoothness, and takes it back when there is time to spare.
+   * `lag` is how long the last picture took, or 0 if it was held back on purpose. A picture that comes
+   * in time says nothing of how much time was left, so the only way to know is to try: after a calm
+   * while the picture is made a step sharper, and if it then comes late the step is taken back at once.
+   * A step that did not hold for a minute is not tried again for twice as long.
+   */
   private pace(lag: number) {
     if (!lag) return;
     this.slow += ((lag > 1 / 45 ? 1 : 0) - this.slow) * 0.02;
-    if (this.slow > 0.6 && this.quality > 0.7) { this.quality -= 0.12; this.slow = 0; this.resize(); } // never so far that pixels show
+    this.calm = this.slow < 0.06 ? this.calm + lag : 0;
+    this.tried += lag;
+    if (this.tried >= 60 && this.tried - lag < 60) this.wait = Math.max(15, this.wait / 2); // it held
+    if (this.slow > (this.tried < 8 ? 0.25 : 0.4) && this.density > this.bottom) {
+      if (this.tried < 60) { this.wait = Math.min(600, this.wait * 2); this.tried = Infinity; }
+      this.sharpen(-STEP);
+    }
+    else if (this.calm > this.wait && this.density < this.top) { this.sharpen(STEP); this.tried = 0; }
+  }
+  private sharpen(by: number) {
+    this.density = Math.min(this.top, Math.max(this.bottom, this.density + by));
+    this.slow = this.calm = 0;
+    if (!ASKED) store.set("density", String(this.density));
+    this.resize();
+  }
+  /** What the last picture cost, for `?stats=1`. */
+  get cost() {
+    const { render } = this.gl.info, size = this.gl.getDrawingBufferSize(new THREE.Vector2());
+    return { width: size.x, height: size.y, density: this.density, top: this.top, triangles: render.triangles, calls: render.calls };
   }
 
   /** The light of a place: `depth` counts kilometres, and towards the end of each the next light comes on. */
@@ -133,6 +167,7 @@ export class Stage {
 
   render(v: View, dt: number, time: number, lag = 0) {
     this.pace(lag);
+    if (STATS) this.gl.info.reset(); // counted over the whole picture, not over its last pass
     const { runner, s } = v;
     U.uS.value = s;
     U.uTime.value = time;

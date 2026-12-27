@@ -131,3 +131,4 @@ body:not([data-screen="run"]) #pause { display: none; }
 @media (max-height: 620px) { .keys { display: none; } }
 @media (max-height: 520px) { #modes span { display: none; } #modes label { flex: 0 1 auto; } h1 { font-size: calc(min(9vw, 15vh) * var(--size)); } main > button, .row { margin-top: 16px; } }
 @media (prefers-reduced-motion: reduce) { #groove.go { animation: none; } }
+#cost { position: fixed; right: max(8px, env(safe-area-inset-right)); top: calc(max(8px, env(safe-area-inset-top)) + 64px); z-index: 20; margin: 0; padding: 6px 9px; border-radius: 6px; background: rgb(0 0 0 / 0.62); color: #fff; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; }

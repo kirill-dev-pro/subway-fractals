@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { coarse } from "./geo";
+import { coarse, shaded } from "./geo";
 
 const ball = new THREE.Sphere();
 /** How far from the eye a shadow can still fall into the picture: the sun's own view ends before that. */
@@ -21,9 +21,10 @@ export class Pool {
   /** How far from the eye a copy of the size it was made in goes over to the twin. */
   get edge() { return this.size.radius / this.under; }
   /**
-   * Seen by the sun alone: the copies that are drawn plain but stand near enough to throw a shadow into
-   * the picture. Without it a shadow would come with the fine copy, a piece at a time; and the plain
-   * copies further off, which are most of them, are spared the sun's look altogether.
+   * Seen by the sun alone: the copies that stand near enough to throw a shadow into the picture, in the
+   * shape that throws it. What the eye is shown throws none itself: so a shadow never changes with the
+   * copy that is drawn, and the copies further off, which are most of them, are spared the sun's look
+   * altogether.
    */
   shade: Pool | null = null;
   unseen = false;
@@ -40,33 +41,30 @@ export class Pool {
     this.mesh.frustumCulled = false;
     parent.add(this.mesh);
   }
-  /**
-   * Gives the pool a twin made of `geo` for what is far. As far as shadows are drawn, the twin's shape
-   * throws one too: it differs from the fine one only in what is too small for a shadow. Where it does
-   * not (`own`), the fine shape goes on throwing it.
-   */
-  plain(geo: THREE.BufferGeometry, under: number, own = false) {
+  /** Gives the pool a twin made of `geo` for what is far. */
+  plain(geo: THREE.BufferGeometry, under: number) {
     this.far = new Pool(this.mesh.parent!, geo, this.mesh.material as THREE.Material, this.cap, this.curved);
     this.under = under;
-    if (this.casts) {
-      this.shade = new Pool(this.mesh.parent!, (own ? this.mesh.geometry : geo).clone(), this.mesh.material as THREE.Material, this.cap, this.curved, true);
-      this.shade.unseen = true; this.shade.mesh.visible = false;
-    }
     return this.far;
+  }
+  /** The shape its copies throw their shadows with. */
+  shadow(geo: THREE.BufferGeometry) {
+    this.shade = new Pool(this.mesh.parent!, geo, this.mesh.material as THREE.Material, this.cap, this.curved, true);
+    this.shade.unseen = true; this.shade.mesh.visible = false;
+    return this.shade;
   }
   /** `far` is how far along the track a thing that keeps its shape stands: what is laid along the track knows that at every point by itself. */
   add(m: THREE.Matrix4, seed = 0, lamps = 1, bright = 1, far = 0): void {
-    if (this.cull || this.far) {
+    if (this.cull || this.far || this.shade) {
       const e = m.elements;
       ball.center.copy(this.size.center).applyMatrix4(m);
       ball.radius = this.size.radius * Math.hypot(e[0], e[1], e[2]);
       if (this.cull && !Pool.view.intersectsSphere(ball)) return;
+      const away = ball.center.distanceTo(Pool.eye);
+      if (this.shade && away < SHADOWS + ball.radius) this.shade.add(m, seed, lamps, bright, far);
       if (this.far) {
-        const away = ball.center.distanceTo(Pool.eye), edge = ball.radius / this.under;
-        if (away > edge + (this.blend ? ball.radius : 0)) {
-          if (this.shade && away < SHADOWS + ball.radius) this.shade.add(m, seed, lamps, bright, far);
-          return this.far.add(m, seed, lamps, bright, far);
-        }
+        const edge = ball.radius / this.under;
+        if (away > edge + (this.blend ? ball.radius : 0)) return this.far.add(m, seed, lamps, bright, far);
         if (this.blend && away > edge - this.blend - ball.radius) this.far.add(m, seed, lamps, bright, far);
       }
     }
@@ -93,19 +91,17 @@ export const PARTS = {
 export type Part = keyof typeof PARTS;
 export type Kit = Record<Part, () => THREE.BufferGeometry>;
 const RIGID: Part[] = ["car", "nose", "tail"];
-/** From afar the rails of a fence are drawn thicker, so that they do not break up: their shadow must not thicken with them. */
-const OWN: Part[] = ["rim", "rimLamp"];
+/** The faces of a train lie flat against its first carriage, inside the shadow that one throws: they throw none of their own. */
+const FLAT: Part[] = ["nose", "tail"];
 
 /** The pools of a kit. `plain` names the parts that get a plainer twin when they look smaller than the number given. */
 export function parts(parent: THREE.Object3D, kit: Kit, material: (curved: boolean) => THREE.Material, cars = PARTS.car, plain: Partial<Record<Part, number>> = {}): Record<Part, Pool> & Record<string, Pool> {
   const rigid = material(false), curved = material(true), out = {} as Record<string, Pool>;
   for (const name of Object.keys(PARTS) as Part[]) {
     const stiff = RIGID.includes(name);
-    out[name] = new Pool(parent, kit[name](), stiff ? rigid : curved, name === "car" ? cars : PARTS[name], !stiff, true);
-    if (plain[name]) {
-      out[`${name}Far`] = out[name].plain(coarse(kit[name]), plain[name], OWN.includes(name));
-      out[`${name}Shade`] = out[name].shade!;
-    }
+    out[name] = new Pool(parent, kit[name](), stiff ? rigid : curved, name === "car" ? cars : PARTS[name], !stiff);
+    if (plain[name]) out[`${name}Far`] = out[name].plain(coarse(kit[name]), plain[name]);
+    if (!FLAT.includes(name)) out[`${name}Shade`] = out[name].shadow(shaded(kit[name]));
   }
   return out as Record<Part, Pool> & Record<string, Pool>;
 }

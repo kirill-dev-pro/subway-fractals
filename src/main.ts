@@ -1,6 +1,7 @@
 import { Sound } from "./audio";
 import { type Deck, Player, Playlist } from "./music/deck";
 import { judge, type Move, Music, PARTS, WINDOW } from "./music/score";
+import { STATS } from "./render/quality";
 import { Stage } from "./render/scene";
 import { DT, speedAt } from "./sim/frame";
 import { near } from "./sim/obstacle";
@@ -306,6 +307,17 @@ function groove(hit?: boolean) {
 /** `?fps=all` in the address draws a picture for every one the screen can show. */
 const EVERY = new URLSearchParams(location.search).get("fps") === "all";
 let last = performance.now(), unseen = 0;
+/** `?stats=1`: what the picture costs, said twice a second in a corner. */
+const meter = STATS ? document.body.appendChild(Object.assign(document.createElement("pre"), { id: "cost" })) : null;
+let said = last, before = last, drawn = 0, worst = 0;
+function measure(now: number) {
+  if (!meter) return;
+  drawn++; worst = Math.max(worst, now - before); before = now;
+  if (now - said < 500) return;
+  const c = stage.cost;
+  meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов`;
+  said = now; drawn = 0; worst = 0;
+}
 function frame(now: number) {
   requestAnimationFrame(frame);
   // a screen that shows 120 pictures a second gets every second one: the same run for half the heat. Behind a menu thirty are enough
@@ -365,6 +377,7 @@ function frame(now: number) {
   player?.tick(t, rate, { live: (live || won) && mode === "list" && !pilot, dead: runner.dead }); // behind the count its last sound dies away by itself
   const s = runner.dead ? runner.s : runner.s + speedAt(runner.s) * bank;
   stage.render({ track, runner, music, s, t, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time, screen === "run" ? real : 0);
+  measure(now);
   if (screen === "run") paint();
 }
 
@@ -479,6 +492,8 @@ if (import.meta.env.DEV) {
   Object.assign(window, { __game: {
     get runner() { return runner; }, get track() { return track; }, stage, music, sound, list,
     get player() { return player; }, get tempo() { return tempo; },
+    /** The clock everything moves by, for taking the same picture twice. */
+    set time(t: number) { time = t; },
     mode(m: Play) { mode = m; document.body.dataset.mode = m; },
     jump(seed: number, metres: number, screenName: Screen = "run") {
       begin(true, seed); show(screenName);
