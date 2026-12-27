@@ -1,5 +1,5 @@
 import { Sound } from "./audio";
-import { Player, Playlist } from "./music/deck";
+import { type Deck, Player, Playlist } from "./music/deck";
 import { judge, type Move, Music, PARTS, WINDOW } from "./music/score";
 import { Stage } from "./render/scene";
 import { DT, speedAt } from "./sim/frame";
@@ -66,18 +66,26 @@ let learned = store.get("learned") === "1";
 /** Moves in time running, in time in all, made in all; and the last key, until its move is heard. */
 let streak = 0, hits = 0, moves = 0, riding = false;
 let timed: { on: boolean; off: number; step: number; until: number; key: Input } | null = null;
+/** The second of the run its recording ends at, and whether she has run to it; the beat of the recording the run began at. */
+let ends = Infinity, won = false, cued = 0;
+/** What a recording has brought so far, over every run it took to get through it: it is counted up at its end. */
+let sum = { deck: null as Deck | null, score: 0, hits: 0, moves: 0, m: 0, falls: 0 };
 
 function show(s: Screen) { screen = s; document.body.dataset.screen = s; }
 
 function begin(demo: boolean, seed = (Math.random() * 2 ** 31) | 0) {
   player?.reset(runner ? runner.t + bank : undefined); // a recording that was playing goes on from here when its turn comes
-  track = new Track(seed, mode === "list" ? "beat" : mode);
+  const deck = !demo && mode === "list" && list.now?.ready ? list.now : null;
+  // a run to a recording is as long as what is left of it
+  cued = deck?.at ?? 0; ends = deck ? (deck.beats.length - 1 - cued) * BEAT : Infinity; won = false;
+  if (deck && (sum.deck !== deck || !cued)) sum = { deck, score: 0, hits: 0, moves: 0, m: 0, falls: 0 };
+  track = new Track(seed, mode === "list" ? "beat" : mode, ends);
   runner = new Runner(track);
   layers = row = 0; spun = 0;
   pace = mode === "list" && list.now?.ready ? BEAT / list.now.gap : 1;
   tempo = mode === "list" ? pace * SLOW : tempoAt(mode, 0);
   sound.own = mode !== "list";
-  if (!demo && mode === "list" && list.now?.ready) player?.play(list.now, 0);
+  if (deck) player?.play(deck, 0);
   pilot = demo ? new Pilot(track, runner) : null;
   sector = heralded = 0; bank = 0; phase = 0; deadFor = 0; slowmo = 1; built = 0;
   streak = hits = moves = 0; timed = null; riding = false;
@@ -105,19 +113,62 @@ function leave() {
   if (screen === "menu") return;
   show("menu");
   begin(true);
+  songs(); // what is run to next may still be being read
   $<HTMLInputElement>(`mode-${mode}`).focus({ preventScroll: true });
 }
 
+const AGAIN = $<HTMLButtonElement>("again");
 function finish(cause: "crash" | "void") {
-  const key = mode === "notes" ? "best" : `best.${mode}`;
-  const total = Math.round(runner.score), best = Number(store.get(key) ?? 0);
   $("cause").textContent = cause === "void" ? "Обрыв" : "Удар";
-  $("total").textContent = number.format(total);
-  const made = mode === "coins" ? `монет ${number.format(runner.coins)}` : `в такт ${hits} из ${moves}` + (mode === "beat" ? `, темп ${bpm()}` : mode === "list" ? "" : `, нот ${runner.notes}`);
-  $("stats").textContent = `${number.format(runner.s)} м, ${made}. ` + (total > best ? "Это рекорд" : `Рекорд ${number.format(best)}`);
-  if (total > best) store.set(key, String(total));
+  AGAIN.textContent = "Ещё раз"; AGAIN.disabled = false;
+  if (mode === "list" && sum.deck) {
+    // a recording is not over with a fall: the next run goes on from here, and so does the count
+    tally(); sum.falls++;
+    const on = sum.deck.wrap(Math.floor((runner.t + bank) / BEAT + cued)) > 0;
+    $("total").textContent = number.format(Math.round(sum.score));
+    $("stats").textContent = `${number.format(sum.m)} м, в такт ${sum.hits} из ${sum.moves}. ` + (on ? "Трек продолжится с этого места" : "Трек начнётся сначала");
+  } else {
+    const key = mode === "notes" ? "best" : `best.${mode}`;
+    const total = Math.round(runner.score), best = Number(store.get(key) ?? 0);
+    $("total").textContent = number.format(total);
+    const made = mode === "coins" ? `монет ${number.format(runner.coins)}` : `в такт ${hits} из ${moves}` + (mode === "beat" ? `, темп ${bpm()}` : `, нот ${runner.notes}`);
+    $("stats").textContent = `${number.format(runner.s)} м, ${made}. ` + (total > best ? "Это рекорд" : `Рекорд ${number.format(best)}`);
+    if (total > best) store.set(key, String(total));
+  }
   if (runner.s > 420) { learned = true; store.set("learned", "1"); }
-  setTimeout(() => { if (runner.dead && screen === "run") { show("over"); $("again").focus({ preventScroll: true }); } }, 900);
+  setTimeout(() => { if (runner.dead && screen === "run") { show("over"); AGAIN.focus({ preventScroll: true }); } }, 900);
+}
+
+/** What this run made is added to what its recording has brought. */
+function tally() { sum.score += runner.score; sum.hits += hits; sum.moves += moves; sum.m += runner.s; }
+
+/** The recording is at its end: the run is over and counted up. She runs on behind the count, on a way that asks for nothing. */
+function win() {
+  const deck = sum.deck!;
+  won = true;
+  tally();
+  deck.at = 0;
+  const key = `best.list.${deck.name}`, total = Math.round(sum.score), best = Number(store.get(key) ?? 0);
+  $("cause").textContent = "Трек пройден";
+  $("total").textContent = number.format(total);
+  $("stats").textContent = `${deck.name}: ${number.format(sum.m)} м, в такт ${sum.hits} из ${sum.moves}, ${sum.falls ? `падений ${sum.falls}` : "без падений"}. ` + (total > best ? "Это рекорд трека" : `Рекорд трека ${number.format(best)}`);
+  if (total > best) store.set(key, String(total));
+  learned = true; store.set("learned", "1");
+  sum.deck = null;
+  // where several are chosen the next one is run to next
+  const next = list.next;
+  AGAIN.textContent = next ? "Следующий трек" : "Ещё раз";
+  if (next) { list.now = next; void cue(); }
+  stage.flash = 0.5;
+  show("over");
+  AGAIN.focus({ preventScroll: true });
+}
+
+/** The run to the next recording waits until it is read; one that cannot be read gives way to the one after it. */
+async function cue() {
+  AGAIN.disabled = true;
+  while (list.now && !list.now.ready) await list.prepare().catch(() => {});
+  AGAIN.disabled = !list.now;
 }
 
 /** A key or a swipe. When it was made is kept until the runner's move is heard, and is judged against the beat then. */
@@ -294,20 +345,16 @@ function frame(now: number) {
     phase += speedAt(runner.s) * dt * Math.max(0, 1 - deadFor * 5);
   }
   for (const o of track.around(runner.s)) if (o.blown) o.blown += dt;
-  if (!pilot && !runner.dead) passing();
+  const alone = !!pilot || won; // nobody is at the keys, and nothing of the run is heard
+  if (!alone && !runner.dead) passing();
 
   const board = runner.charge >= CHARGE && !runner.dead;
-  if (board !== riding) { riding = board; if (!pilot && !runner.dead) sound.board(board); }
+  if (board !== riding) { riding = board; if (!alone && !runner.dead) sound.board(board); }
 
   const depth = Math.floor(runner.s / SECTOR), t = runner.t + bank;
-  if (!pilot && Math.floor((runner.s + speedAt(runner.s) * 2.4) / SECTOR) > heralded) { heralded++; sound.season(); } // heard coming
-  // a recording plays to its end, whatever the light; then the next one comes in on a beat, or the same one from its start
-  if (mode === "list" && player && !pilot && !runner.dead && player.left(t) < 3) {
-    const next = (list.next?.ready && list.next) || list.now!;
-    player.play(next, Math.floor(t / BEAT) + 2);
-    list.now = next;
-    void list.prepare().catch(() => {});
-  }
+  if (!alone && Math.floor((runner.s + speedAt(runner.s) * 2.4) / SECTOR) > heralded) { heralded++; sound.season(); } // heard coming
+  // a recording plays to its end, whatever the light, and the run is as long as it is
+  if (!alone && !runner.dead && screen === "run" && t >= ends) win();
   sector = Math.max(sector, depth); // the light changes by itself and is heard coming: no word is put over the picture
   stage.setLight(runner.s / SECTOR, 1 - Math.exp(-real * 5));
   menu += ((screen === "menu" ? 1 : 0) - menu) * (1 - Math.exp(-real * 3));
@@ -315,7 +362,7 @@ function frame(now: number) {
   music.follow(t);
   const live = screen === "run";
   sound.tick(t, rate, { live, dead: runner.dead, hunted: runner.hunted > 0, streak, rain: stage.rain, board, stride: runner.grounded && runner.slide <= 0 }, real);
-  player?.tick(t, rate, { live: live && mode === "list" && !pilot, dead: runner.dead });
+  player?.tick(t, rate, { live: (live || won) && mode === "list" && !pilot, dead: runner.dead }); // behind the count its last sound dies away by itself
   const s = runner.dead ? runner.s : runner.s + speedAt(runner.s) * bank;
   stage.render({ track, runner, music, s, t, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time, screen === "run" ? real : 0);
   if (screen === "run") paint();
@@ -329,6 +376,7 @@ const KEYS: Record<string, Input> = {
 };
 window.addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target instanceof HTMLInputElement && e.target.type === "file") return; // Enter and Space open it
   if (e.code === "KeyM") return mute();
   if (e.code === "Escape" || e.code === "KeyP") return screen === "paused" ? resume() : pause();
   const key = KEYS[e.code];
@@ -371,10 +419,18 @@ document.body.dataset.mode = mode;
 
 // --- one's own recordings ---
 
-const SONGS = $("songs");
-/** The recordings to choose from, each with its tempo once its beats are found. */
+const SONGS = $("songs"), FILE = $<HTMLInputElement>("file"), ADD = FILE.closest("li")!;
+FILE.onchange = () => {
+  const files = [...(FILE.files ?? [])];
+  FILE.value = ""; // the same file may be picked again
+  if (!files.length || screen !== "menu") return;
+  list.add(files);
+  songs();
+};
+/** The recordings to choose from, each with its tempo once its beats are found, and the way to pick one from the device. */
 function chips() {
-  SONGS.replaceChildren(...list.decks.map((d) => {
+  ADD.querySelector("span")!.textContent = list.decks.length ? "Другой файл…" : "Выбрать файл…";
+  SONGS.replaceChildren(ADD, ...list.decks.map((d) => {
     const li = document.createElement("li"), label = document.createElement("label"), box = document.createElement("input"), name = document.createElement("span"), about = document.createElement("small");
     box.type = "checkbox"; box.checked = !d.failed && list.picked(d); box.disabled = d.failed;
     box.onchange = () => { list.pick(d, box.checked); songs(); };
@@ -391,7 +447,7 @@ function songs() {
   chips();
   const first = list.now, here = () => mode === "list" && screen === "menu";
   button.disabled = !first?.ready;
-  note.textContent = !list.decks.length ? "Положи свою музыку в папку tracks рядом с игрой: mp3, m4a, flac, ogg или wav" : !first ? "Ни один трек не читается" : first.ready ? "" : `Ищу доли: ${first.name}…`;
+  note.textContent = !list.decks.length ? "Выбери трек с устройства: mp3, m4a, flac, ogg или wav. Файл никуда не отправляется" : !first ? "Файл не читается. Подойдёт mp3, m4a, flac, ogg или wav" : first.ready ? "" : `Ищу доли: ${first.name}…`;
   if (!first) return;
   const was = first.ready;
   list.prepare().then(
@@ -403,11 +459,10 @@ function songs() {
     () => { if (here()) songs(); }, // this one cannot be read: the next one is tried
   );
 }
-$<HTMLElement>("pick-list").hidden = !list.decks.length && !import.meta.env.DEV;
 $("leave").onclick = leave;
 $("leave-paused").onclick = leave;
 $("start").onclick = start;
-$("again").onclick = start;
+AGAIN.onclick = start;
 $("resume").onclick = resume;
 $("pause").onclick = pause;
 $("mute").onclick = (e) => { mute(); (e.currentTarget as HTMLElement).blur(); };

@@ -67,7 +67,8 @@ export class Track implements Ground {
   private wishes: { s: number; face: Face; lane: number; until?: number }[] = [];
   private spans: { face: Face; from: number; to: number; full: boolean }[] = [];
 
-  constructor(readonly seed: number, readonly mode: Mode = "notes") {
+  /** `ends` is the second a run by the beat is over, where its music has an end: nothing is asked in its last two beats or after. */
+  constructor(readonly seed: number, readonly mode: Mode = "notes", readonly ends = Infinity) {
     this.rng = mulberry(seed);
     if (mode === "beat") this.script = ["run", "jump", "slide", "lane", "lane", "jump", "lane", "slide"];
     this.ghost = new Runner({ hasTrack: () => true, around: (s) => this.around(s), quick: this.quick }, true);
@@ -164,6 +165,13 @@ export class Track implements Ground {
 
   private plan() {
     const g = this.ghost, s = g.s, v = speedAt(s), hard = Math.min(1, s / 8000), beat = this.mode === "beat";
+    if (beat && g.t > this.ends - 2 * BEAT - DT) {
+      // the music is at its end: the way runs on, and asks for nothing more
+      const line = (Math.round(g.t / BEAT) + 1) * BEAT;
+      while (g.t < line - 1e-9) this.walk();
+      g.events.length = 0;
+      return;
+    }
     const hint = this.script.length > 0;
     let move = this.script.shift();
     if (hint && !this.script.length) this.nextTurn = s + 150;

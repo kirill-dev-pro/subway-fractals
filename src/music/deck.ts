@@ -2,8 +2,9 @@ import { BEAT } from "../sim/runner";
 import { store } from "../store";
 import { analyse } from "./beats";
 
-// A run to one's own music. The recordings lie in the folder `tracks` beside the game and are never
-// part of it; each is read once, its beats are found, and then it is played as a tape whose speed
+// A run to one's own music. The recordings are files picked from the device, or lie in the folder
+// `tracks` beside the game where it is run from its sources; they are never part of it and never leave
+// the device. Each is read once, its beats are found, and then it is played as a tape whose speed
 // follows the run's clock, so that the beats of the tape fall on the beats of the run.
 
 const FILES = import.meta.glob<string>("../../tracks/*.{mp3,m4a,aac,ogg,opus,flac,wav,MP3,M4A,AAC,OGG,OPUS,FLAC,WAV}", { eager: true, query: "?url", import: "default" });
@@ -11,6 +12,8 @@ const FILES = import.meta.glob<string>("../../tracks/*.{mp3,m4a,aac,ogg,opus,fla
 let reader: OfflineAudioContext | null = null;
 /** What every recording is played at, and how loud each is made on the whole (root mean square, before that). */
 const LEVEL = 0.6, LOUD = 0.2;
+/** A recording of fewer beats than this is not run to. */
+const SHORT = 24;
 
 /** One recording: what it is called, its sound once it is read, and where its beats are. */
 export class Deck {
@@ -56,6 +59,7 @@ export class Deck {
       found = { n: buffer.length, level: Math.round(level * 1000) / 1000, ...analyse(x, buffer.sampleRate) };
       store.set(key, JSON.stringify(found));
     }
+    if (found.beats.length < SHORT) throw new Error("too short to run to");
     this.beats = found.beats; this.bpm = found.bpm; this.gap = 60 / found.bpm; this.level = found.level || 1;
     this.buffer = buffer;
   }
@@ -74,7 +78,7 @@ export class Deck {
   wrap(i: number) { return i < 0 || i > this.beats.length - 9 ? 0 : i; }
 }
 
-/** The recordings in the folder, and which of them are played. */
+/** The recordings there are to run to, and which of them are played. */
 export class Playlist {
   readonly decks = Object.entries(FILES).sort(([a], [b]) => a.localeCompare(b, "ru", { numeric: true })).map(([path, url]) => new Deck(path, url));
   private out = new Set<string>(JSON.parse(store.get("skipped") ?? "[]") as string[]);
@@ -86,6 +90,21 @@ export class Playlist {
     return picked.length ? picked : good;
   }
   picked(d: Deck) { return this.chosen.includes(d); }
+  /** Files picked from the device: these are played now, the first of them first, and the rest wait. */
+  add(files: File[]) {
+    const fresh = [...new Map(files.map((f) => [f.name, f])).values()].map((f) => new Deck(f.name, URL.createObjectURL(f)));
+    // the same one picked again takes the place of what it was; one that could not be read is forgotten
+    for (let i = this.decks.length - 1; i >= 0; i--) {
+      const old = this.decks[i], mine = old.url.startsWith("blob:");
+      if (!fresh.some((d) => d.name === old.name) && !(mine && old.failed)) continue;
+      this.decks.splice(i, 1);
+      if (mine) URL.revokeObjectURL(old.url);
+    }
+    this.out = new Set(this.decks.map((d) => d.name));
+    this.decks.push(...fresh);
+    store.set("skipped", JSON.stringify([...this.out]));
+    this.current = fresh[0] ?? this.current;
+  }
   /** Takes a recording in or out; the last one stays in. */
   pick(d: Deck, on: boolean) {
     if (this.decks.every((x) => this.out.has(x.name))) this.out.clear(); // none was left in, so all were played
@@ -138,8 +157,6 @@ export class Player {
   get deck() { return this.coming?.deck ?? this.voices.find((v) => !v.ends)?.deck ?? null; }
   /** From beat `k` of the run this deck plays, from where it stopped; what played before it is cut on that beat. */
   play(deck: Deck, k: number) { this.coming = { deck, k }; }
-  /** Beats of the tape left at second `t` of the run. */
-  left(t: number) { const v = this.voices.find((v) => !v.ends); return v && !this.coming ? v.deck.beats.length - 1 - (t / BEAT + v.off) : Infinity; }
   /** A run starts: nothing of the last one is heard. With `t`, the second the last one was left at, what was playing remembers its place. */
   reset(t?: number) { this.hush(0, t); this.voices = []; this.coming = null; this.fallen = false; this.seen = 0; this.tone.frequency.cancelScheduledValues(0); this.tone.frequency.value = 22000; }
 

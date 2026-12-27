@@ -87,6 +87,22 @@ test("a run by the beat: one deck, three moves, each on a line of the music, and
   expect(loose).toBeLessThanOrEqual(1);
 });
 
+test("a run by the beat to music that ends: its last two beats ask for nothing, and past them a runner left alone runs on", () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const ends = 40 + seed * 3.7, track = new Track(seed, "beat", ends), runner = new Runner(track), pilot = new Pilot(track, runner);
+    let last = 0, next = 0;
+    while (runner.t < ends + 90 && !runner.dead) {
+      if (runner.s > next) { track.extend(runner.s); next += 10; for (const a of track.actions) last = Math.max(last, a.t); }
+      if (runner.t < ends) pilot.step();
+      runner.step();
+      runner.events.length = 0;
+    }
+    expect({ seed, dead: runner.dead }).toEqual({ seed, dead: false });
+    expect(last).toBeLessThanOrEqual(ends - 4 * HALF_BEAT + DT);
+    expect(last).toBeGreaterThan(ends - 8 * HALF_BEAT - DT); // and it asks to the last
+  }
+});
+
 test("coins lie along the way: whoever runs it takes them all", () => {
   let laid = 0, taken = 0;
   for (let seed = 1; seed <= 20; seed++) {
