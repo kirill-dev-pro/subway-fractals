@@ -24,9 +24,23 @@ const off = new Set((query.get("off") ?? "").split(",")), on = new Set((query.ge
 /** `?probe=1` measures on the device at hand what every part of the picture costs, and shows the list. */
 export const PROBE = query.get("probe") === "1";
 /**
+ * Parts of a surface's own reckoning that the probe leaves out one at a time, as `?off=gloss,taps` does:
+ * the sky it mirrors, the looks at the sun's shadow, the lamps, the stains, the relief.
+ */
+export const CUTS = { gloss: "CUT_SKY", taps: "CUT_SUN", lamps: "CUT_LAMPS", stain: "CUT_STAIN", relief: "CUT_NRM" } as const;
+export type Cut = keyof typeof CUTS;
+/**
  * What the probe switches while it measures. `order`: the nearest is drawn first. `pre`: depth is drawn
  * before colour, so that a surface is worked out once for a pixel. `samples`: how many times an edge is
  * looked at. `plain`: surfaces in one colour. `things`: the track, the trains and the houses at all.
  * `native`: the last pass gives every pixel of the screen its own, whatever size the scene is made in.
+ * `cut`: what is left out of a surface. `slant`: how many looks a picture seen from the side is given.
+ *
+ * A phone draws depth first and shows its picture at the screen's own size: measured on one, the first
+ * halves the time of a frame and changes no pixel, and the second costs nothing that could be measured.
  */
-export const TUNE = { order: !off.has("order"), pre: on.has("pre"), shadow: !off.has("shadow"), post: !off.has("post"), samples: off.has("msaa") ? 0 : LITE ? 2 : 4, ao: !off.has("ao"), smooth: !off.has("smooth"), plain: on.has("plain"), things: !off.has("things"), native: on.has("native") };
+export const TUNE = {
+  order: !off.has("order"), pre: LITE ? !off.has("pre") : on.has("pre"), shadow: !off.has("shadow"), post: !off.has("post"),
+  samples: off.has("msaa") ? 0 : LITE ? 2 : 4, ao: !off.has("ao"), smooth: !off.has("smooth"), plain: on.has("plain"), things: !off.has("things"),
+  native: LITE ? !off.has("native") : on.has("native"), cut: (Object.keys(CUTS) as Cut[]).filter((c) => off.has(c)), slant: off.has("slant") ? 1 : LITE ? 4 : 8,
+};

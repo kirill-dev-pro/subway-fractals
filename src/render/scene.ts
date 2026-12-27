@@ -11,7 +11,7 @@ import { TONES } from "./neon";
 import { ease, flareAt, hash, Pool } from "./pool";
 import { Post, SOLID } from "./post";
 import { store } from "../store";
-import { ASKED, DENSITY, LITE, STATS, TUNE } from "./quality";
+import { ASKED, CUTS, DENSITY, LITE, STATS, TUNE } from "./quality";
 import { bend, bendRigid, emerged, END, LIGHTS, U } from "./shader";
 
 const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
@@ -85,11 +85,11 @@ export class Stage {
     this.setLight(0, 1);
     this.solid = Object.values(world.pools).filter((p) => !p.unseen && (p.mesh.material as THREE.ShaderMaterial).fragmentShader?.includes("DEPTH_ONLY")).map((p) => p.mesh);
     for (const m of this.solid) m.layers.enable(SOLID);
-    this.resize();
+    this.tune();
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight, dpr = this.density, shown = TUNE.native ? Math.max(dpr, devicePixelRatio) : dpr;
+    const w = innerWidth, h = innerHeight, dpr = this.density, shown = TUNE.native && TUNE.post ? Math.max(dpr, devicePixelRatio) : dpr;
     this.gl.setPixelRatio(1);
     this.gl.setSize(Math.round(w * shown), Math.round(h * shown), false);
     this.post.size(this.made.x = Math.round(w * dpr), this.made.y = Math.round(h * dpr));
@@ -235,22 +235,14 @@ export class Stage {
   tune(density = this.density) {
     this.density = Math.min(devicePixelRatio, density);
     this.post.remake();
+    const asked = new Set<string>([...TUNE.cut.map((c) => CUTS[c]), ...(TUNE.plain ? ["PLAIN"] : [])]);
     for (const m of this.solid) {
       const mat = m.material as THREE.ShaderMaterial;
-      if (!!mat.defines.PLAIN !== TUNE.plain) { if (TUNE.plain) mat.defines.PLAIN = 1; else delete mat.defines.PLAIN; mat.needsUpdate = true; }
+      for (const name of ["PLAIN", ...Object.values(CUTS)]) if (!!mat.defines[name] !== asked.has(name)) { if (asked.has(name)) mat.defines[name] = 1; else delete mat.defines[name]; mat.needsUpdate = true; }
       m.layers.set(TUNE.things ? 0 : 2); if (TUNE.things) m.layers.enable(SOLID);
     }
+    this.world.slant(TUNE.slant);
     this.resize();
-  }
-  /** For the probe: the last picture made again without the pass for depth and with it; the share of its pixels that came out otherwise. */
-  differs() {
-    const c = this.gl.getContext(), w = c.drawingBufferWidth, h = c.drawingBufferHeight, was = TUNE.pre;
-    const shot = (pre: boolean) => { TUNE.pre = pre; this.post.render(this.scene, this.camera, this.sunAt, this.solid); const px = new Uint8Array(w * h * 4); c.readPixels(0, 0, w, h, c.RGBA, c.UNSIGNED_BYTE, px); return px; };
-    const a = shot(false), b = shot(true);
-    TUNE.pre = was;
-    let n = 0;
-    for (let i = 0; i < a.length; i += 4) if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 24) n++;
-    return n / (w * h);
   }
   /** For the probe: what draws the picture, as the browser names it. */
   get chip() {

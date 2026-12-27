@@ -24,6 +24,9 @@ uniform vec3 uFx;
 #endif
 varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC; varying float vFar;
 invariant gl_Position; // drawn twice, for depth and for colour: both times to the same place, to the last bit
+#ifdef IDS
+flat varying vec3 vId; // for counting: every triangle in a colour of its own
+#endif
 ${BEND}
 void main() {
   mat4 m = modelMatrix;
@@ -38,6 +41,10 @@ void main() {
 #endif
   vec4 w = m * vec4(position, 1.0);
   vP = w.xyz;
+#ifdef IDS
+  uint id = (floatBitsToUint(w.x) * 73856093u) ^ (floatBitsToUint(w.y) * 19349663u) ^ (floatBitsToUint(w.z) * 83492791u) ^ (uint(gl_VertexID / 3) * 2654435761u);
+  vId = vec3(float(id & 255u), float((id >> 8) & 255u), float((id >> 16) & 255u) + 1.0) / 256.0;
+#endif
   vN = normalize(mat3(m) * normal);
 #ifdef CURVED
   vFar = -vP.z;
@@ -57,6 +64,9 @@ uniform vec3 uFeet, uUp, uAccent, uGlow; uniform vec4 uWave;
 uniform vec4 uLPos[${LIGHTS}], uLDir[${LIGHTS}], uLBall[${LIGHTS}]; uniform vec3 uLCol[${LIGHTS}]; uniform int uLCount;
 uniform vec3 uSun, uSunCol; uniform mat3 uSky; uniform mat4 uShadowM; uniform highp sampler2D uShadowT;
 varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC; varying float vFar;
+#ifdef IDS
+flat varying vec3 vId;
+#endif
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void dissolve() { // whatever gets between the camera and the runner
@@ -70,6 +80,9 @@ float sunlight(vec3 n, float soft) { // 1 in the sun, 0 in the shade
   vec3 c = (uShadowM * vec4(vP + n * 0.07 + uSun * 0.05, 1.0)).xyz * 0.5 + 0.5;
   float edge = max(abs(c.x - 0.5), abs(c.y - 0.5));
   if (edge > 0.499 || c.z > 0.999) return 1.0;
+#ifdef CUT_SUN
+  return step(c.z - 0.0007, texture2D(uShadowT, c.xy).r);
+#endif
   float a = ign(gl_FragCoord.xy) * 6.2832, sum = 0.0;
   for (int i = 0; i < TAPS; i++) {
     float r = sqrt((float(i) + 0.5) / float(TAPS)), t = float(i) * 2.4 + a;

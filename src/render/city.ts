@@ -6,7 +6,7 @@ import { LIT, SKY, VERT_LIT } from "./lit";
 import { cue, Disc, glow, line, note, TONES, Trail } from "./neon";
 import { flareAt, hash, mod, parts, PERIOD, Pool, type Pools } from "./pool";
 import { coarse } from "./geo";
-import { LITE } from "./quality";
+import { LITE, TUNE } from "./quality";
 import { beam, behind, bendRigid, cone, DOME_VERT, END, flare, GONE, MELT, PACK, shown, stains, U } from "./shader";
 
 interface Light {
@@ -137,6 +137,9 @@ void main() {
   #ifdef PLAIN
   gl_FragColor = vec4(pack(vC.rgb * 0.4), 1.0); return;
   #endif
+  #ifdef IDS
+  gl_FragColor = vec4(vId, 1.0); return;
+  #endif
   vec3 V = -view / dist, N = normalize(vN);
   if (!gl_FrontFacing) N = -N;
   vec3 an = abs(vLN);
@@ -148,7 +151,11 @@ void main() {
 
   bool bed = layer == ${BED}.0; // the painted bed has no picture of its own: its stone and its sleepers are taken from theirs
   vec3 alb = pow(texture(uCol, vec3(uv, bed ? ${BALLAST}.0 : layer)).rgb, vec3(2.2)) * vC.rgb;
+  #ifdef CUT_NRM
+  vec3 nr = vec3(0.5, 0.5, 0.6);
+  #else
   vec3 nr = texture(uNrm, vec3(bed ? uv * 0.667 : uv, bed ? ${PALE}.0 : layer)).rgb;
+  #endif
   // the frame of the picture on this surface
   vec3 dp1 = dFdx(vP), dp2 = dFdy(vP); vec2 du1 = dFdx(uv), du2 = dFdy(uv);
   vec3 p2 = cross(dp2, N), p1 = cross(N, dp1), T = p2 * du1.x + p1 * du2.x, B = p2 * du1.y + p1 * du2.y;
@@ -178,7 +185,11 @@ void main() {
     sides = gap * hid; sideN = along * sign(va); sheen = 1.0 - sides * (1.0 - 0.5 * uNight); // at night the sides give back the lights of the town
     sunned = (inSun.r + inSun.g + inSun.b) / max(alb.r + alb.g + alb.b, 1e-4);
   }
+  #ifdef CUT_STAIN
+  vec4 stain = vec4(0.5), big = vec4(0.5);
+  #else
   vec4 stain = texture2D(uTex, at / 11.0 + vFx.x * 5.0), big = texture2D(uTex, at / 47.0 + vFx.x);
+  #endif
   float rough = nr.z, metal = vM.y;
   if (kind == 16.0) { float glassy = smoothstep(0.42, 0.2, rough); metal = glassy * 0.15; rough = mix(rough, 0.06, glassy); alb *= 1.0 - 0.6 * glassy; }
   if (kind == 17.0) { alb = vec3(0.012, 0.014, 0.016); rough = 0.05 + 0.1 * stain.r; metal = 0.0; }
@@ -217,11 +228,17 @@ void main() {
   vec3 sky = around * open;
   if (sides > 0.0) sky = mix(sky, textureCube(uAround, uSky * sideN).rgb * (0.62 + 0.38 * dot(sideN, skyUp)) * 1.3, sides);
   col += dif * sky * 1.05;
-  vec3 R = reflect(-V, n); vec3 far_ = dome(R, rough * 9.0);
+  vec3 R = reflect(-V, n);
+  #ifdef CUT_SKY
+  vec3 far_ = textureCube(uAround, uSky * R).rgb;
+  #else
+  vec3 far_ = dome(R, rough * 9.0);
+  #endif
   vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y; vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
   col += far_ * (f0 * ab.x + ab.y) * mix(1.0, open, 0.5) * sheen;
 
+  #ifndef CUT_LAMPS
   for (int i = 0; i < uLCount; i++) { // most of the picture is out of reach of every lamp: that is found out first, and cheaply
     vec3 off = vP - uLBall[i].xyz; if (dot(off, off) > uLBall[i].w) continue;
     vec3 L = uLPos[i].xyz - vP; float d = length(L); L /= d;
@@ -231,6 +248,7 @@ void main() {
     vec3 h = normalize(L + V); float l = max(0.0, dot(n, L)); l = mix(l, max(0.0, dot(sideN, L)), sides);
     col += uLCol[i] * vec3(1.0, 0.93, 0.8) * att * l * (dif * 1.3 + (f0 + 0.02) * min(ggx(max(0.0, dot(n, h)), l, nv, max(a, 0.03)), 12.0)) * (0.35 + 0.65 * uNight);
   }
+  #endif
   col *= 1.0 - 0.6 * foot;
 
   float keep = 1.0;
@@ -303,7 +321,7 @@ async function stack(names: string[], size: number, gl: THREE.WebGLRenderer) {
   const t = new THREE.DataArrayTexture(data, size, size, names.length);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
-  t.generateMipmaps = true; t.anisotropy = LITE ? 4 : 8; t.needsUpdate = true;
+  t.generateMipmaps = true; t.anisotropy = TUNE.slant; t.needsUpdate = true;
   gl.initTexture(t);
   return t;
 }
@@ -418,6 +436,9 @@ export class City {
   expo = 1;
   /** How hard it rains, 0 to 1. */
   get rainfall() { return C.uRain.value; }
+
+  /** For the probe: the pictures on the surfaces are given `n` looks where they are seen from the side. */
+  slant(n: number) { for (const t of [C.uCol.value, C.uNrm.value]) if (t && t.anisotropy !== n) { t.anisotropy = n; t.needsUpdate = true; } }
 
   /**
    * The light at a depth, counted in kilometres. Each has its own, and over its last stretch the next
