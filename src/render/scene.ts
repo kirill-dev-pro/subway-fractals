@@ -11,7 +11,7 @@ import { TONES } from "./neon";
 import { ease, flareAt, hash, Pool } from "./pool";
 import { Post, SOLID } from "./post";
 import { store } from "../store";
-import { ASKED, CUTS, DENSITY, LITE, STATS, TUNE } from "./quality";
+import { ASKED, CUTS, DENSITY, EDGES, LITE, STATS, TUNE } from "./quality";
 import { bend, bendRigid, emerged, END, LIGHTS, U } from "./shader";
 
 const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
@@ -31,6 +31,8 @@ export interface View { track: Track; runner: Runner; music: Music; s: number; t
 
 /** How much sharper or softer the picture gets at a time, in pixels to a point of the page. */
 const STEP = 0.25;
+/** Milliseconds between two pictures at sixty a second; a picture that takes nearly all of them is made in time, and one that takes two thirds leaves the chip room to cool. */
+const SLOT = 1000 / 60, HOLD = SLOT * 0.93, COOL = (SLOT * 2) / 3;
 export class Stage {
   readonly gl: THREE.WebGLRenderer;
   readonly post: Post;
@@ -57,9 +59,13 @@ export class Stage {
   private camPos = new THREE.Vector2(0, -3);
   private waveAge = 9;
   /** Pixels of the picture to one point of the page: the most the screen is given, the fewest, and how many now. */
-  private top = Math.min(devicePixelRatio, DENSITY);
+  private whole = Math.min(devicePixelRatio, DENSITY); // all that the screen may be given
+  private top = this.whole; // and what this device is given of it: see `spare`
   private bottom = Math.min(1.1, this.top * 0.64); // never so few that pixels show
+  private price: number[] = []; // what a picture cost when it was timed: milliseconds at the fewest pixels and at all of them
   private density = ASKED ? this.top : Math.min(this.top, Math.max(this.bottom, Number(store.get("density")) || this.top));
+  /** A phone's picture has its edges smoothed once it has all its pixels and time to spare: the last step up, and the first one down. */
+  private edged = LITE && EDGES > 0 && !ASKED && this.density === this.top && store.get("edges") === "1";
   private slow = 0;
   private spent = 1 / 60; // how long a picture takes of late, seconds
   private calm = 0; // seconds since pictures last came late
@@ -85,6 +91,7 @@ export class Stage {
     this.setLight(0, 1);
     this.solid = Object.values(world.pools).filter((p) => !p.unseen && (p.mesh.material as THREE.ShaderMaterial).fragmentShader?.includes("DEPTH_ONLY")).map((p) => p.mesh);
     for (const m of this.solid) m.layers.enable(SOLID);
+    this.edges();
     this.tune();
   }
 
@@ -111,22 +118,54 @@ export class Stage {
     this.calm = this.slow < 0.06 ? this.calm + lag : 0;
     this.tried += lag;
     if (this.tried >= 60 && this.tried - lag < 60) this.wait = Math.max(15, this.wait / 2); // it held
-    if (this.slow > (this.tried < 8 ? 0.25 : 0.4) && this.density > this.bottom) {
+    if (this.slow > (this.tried < 8 ? 0.25 : 0.4) && (this.density > this.bottom || this.edged)) {
       if (this.tried < 60) { this.wait = Math.min(600, this.wait * 2); this.tried = Infinity; }
       this.sharpen(-STEP * (this.spent > 1 / 28 ? 3 : this.spent > 1 / 40 ? 2 : 1)); // far too slow: down by more than a step at once
     }
-    else if (this.calm > this.wait && this.density < this.top) { this.sharpen(STEP); this.tried = 0; }
+    else if (this.calm > this.wait && (this.density < this.top || (LITE && EDGES > 0 && !this.edged && this.top === this.whole))) { this.sharpen(STEP); this.tried = 0; }
   }
   private sharpen(by: number) {
-    this.density = Math.min(this.top, Math.max(this.bottom, this.density + by));
+    if (by > 0 && this.density >= this.top) this.edged = true;
+    else {
+      if (this.edged) { this.edged = false; by += STEP; } // the edges go first
+      this.density = Math.min(this.top, Math.max(this.bottom, this.density + by));
+    }
     this.slow = this.calm = 0;
-    if (!ASKED) store.set("density", String(this.density));
+    if (!ASKED) { store.set("density", String(this.density)); store.set("edges", this.edged ? "1" : "0"); }
+    this.edges();
     this.resize();
   }
+  /**
+   * A device that cannot make a picture of all its pixels in time is not driven to the most it can
+   * just manage: that keeps its chip busy all the time, and a phone hot in the hand. It is given the
+   * pixels that leave a third of the time between two pictures free. `low` and `high` are the
+   * milliseconds a picture took with the fewest pixels and with all of them, timed one after another
+   * with nothing waited for, which is the chip at its fastest: what a picture takes in a run says
+   * nothing of the room left, since a chip with time to spare is slowed until its work fills it.
+   * A device that makes the whole picture in time keeps all of it, and one that nearly does is
+   * given nearly as long.
+   */
+  spare(low: number, high: number) {
+    const d0 = this.bottom * this.bottom, d1 = this.whole * this.whole, b = (high - low) / (d1 - d0), a = low - b * d0;
+    this.price = [low, high];
+    this.top = this.whole;
+    if (b > 0 && high > HOLD) {
+      const may = COOL + (HOLD - COOL) * Math.max(0, 1 - (high - HOLD) / 4);
+      this.top = Math.min(this.whole, Math.max(this.bottom, Math.sqrt(Math.max(0, may - a) / b)));
+    }
+    if (this.top < this.whole) this.edged = false;
+    this.density = ASKED ? this.top : Math.min(this.top, Math.max(this.bottom, Number(store.get("density")) || this.top));
+    this.edges();
+    this.resize();
+  }
+  /** The fewest pixels and all of them, for timing a picture at both. */
+  get span() { return [this.bottom, this.whole]; }
+  /** A phone's scene is made with as many looks at an edge as it has got to. */
+  private edges() { if (LITE) { TUNE.samples = this.edged ? EDGES : 0; this.post.remake(); } }
   /** What the last picture cost, for `?stats=1`. */
   get cost() {
     const { render } = this.gl.info, size = this.made;
-    return { width: size.x, height: size.y, density: this.density, top: this.top, triangles: render.triangles, calls: render.calls };
+    return { width: size.x, height: size.y, density: this.density, top: this.top, whole: this.whole, price: this.price, triangles: render.triangles, calls: render.calls, edges: TUNE.samples };
   }
 
   /** The light of a place: `depth` counts kilometres, and towards the end of each the next light comes on. */

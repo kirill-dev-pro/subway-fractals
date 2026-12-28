@@ -1,0 +1,4 @@
+# The game is files only: Bunderhost builds them and serves them, and counts the runs (src/tell.ts).
+build:
+  command: bun run build
+  output: dist

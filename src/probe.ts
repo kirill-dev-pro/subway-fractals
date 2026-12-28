@@ -1,4 +1,4 @@
-import { TUNE } from "./render/quality";
+import { EDGES, TUNE } from "./render/quality";
 import type { Stage } from "./render/scene";
 
 /**
@@ -58,6 +58,8 @@ export async function probe(stage: Stage, game: { step: (now: number) => void; p
   say(`Замер · ${stage.chip}`);
   say(`страница ${innerWidth}×${innerHeight} · точек на пиксель ${full.toFixed(2)} · экран ${hz} Гц`);
   say("");
+  const edges = TUNE.samples;
+  TUNE.samples = 0; // "as it is" has no smoothed edges here, whatever the phone has got to: the list is the same on every phone
   // a busy place a mile into a run; she runs there for a second, and the camera comes to rest behind her
   game.place(1600);
   for (let i = 0; i < 60; i++) game.step(clock += 17);
@@ -70,17 +72,21 @@ export async function probe(stage: Stage, game: { step: (now: number) => void; p
   say(`  ${ms((performance.now() - from) / 16)} мс  только скрипт, без ожидания видеокарты`);
   stage.finish();
   say("");
-  say("Плотность: как сейчас / без сглаживания краёв (MSAA)");
+  say("Плотность: без сглаживания краёв (MSAA) / с ним");
   for (const d of [...new Set([1.1, 1.5, 2, full].map((d) => Math.min(d, full)))]) {
-    const a = await timed(() => {}, d), { width, height } = stage.cost, b = await timed(() => { TUNE.samples = 0; }, d);
+    const a = await timed(() => {}, d), { width, height } = stage.cost, b = await timed(() => { TUNE.samples = EDGES; }, d);
     say(`  ${d.toFixed(2)}  ${`${width}×${height}`.padEnd(9)}  ${ms(a)} мс / ${ms(b)} мс${d === full ? "  полная" : ""}`);
   }
   say("");
   say(`Что сколько стоит при плотности ${mid.toFixed(2)}.`);
   say("Время, рядом как сейчас в ту же секунду, разница:");
+  await row("со сглаживанием краёв (MSAA)", () => { TUNE.samples = EDGES; }, mid);
   await row("без прохода глубины", () => { TUNE.pre = false; }, mid);
   await row("вывод в размере сцены", () => { TUNE.native = false; }, mid);
   await row("без постобработки совсем", () => { TUNE.post = false; }, mid);
+  await row("без теней в углах", () => { TUNE.ao = false; }, mid);
+  await row("без последнего сглаживания", () => { TUNE.smooth = false; }, mid);
+  await row("без карты теней", () => { TUNE.shadow = false; }, mid);
   await row("поверхности одним цветом", () => { TUNE.plain = true; }, mid);
   await row("без путей, поездов и домов", () => { TUNE.things = false; }, mid);
   say("");
@@ -92,11 +98,11 @@ export async function probe(stage: Stage, game: { step: (now: number) => void; p
   await row("без рельефа", () => { TUNE.cut = ["relief"]; }, mid);
   await row("картинки сбоку в один взгляд", () => { TUNE.slant = 1; }, mid);
   await row("всё это сразу", () => { TUNE.cut = ["gloss", "taps", "lamps", "stain", "relief"]; TUNE.slant = 1; }, mid);
-  await row("всё это сразу и без MSAA", () => { TUNE.cut = ["gloss", "taps", "lamps", "stain", "relief"]; TUNE.slant = 1; TUNE.samples = 0; }, mid);
   const low = Math.min(...plain), high = Math.max(...plain);
   say("");
   say(`Как сейчас за время замера: от ${ms(low).trim()} до ${ms(high).trim()} мс.`);
   if (high > low * 1.25) say("Телефон менял скорость: верь разнице, а не\nмиллисекундам. Точнее выйдет на остывшем.");
+  TUNE.samples = edges;
   stage.tune(start);
   say("");
   say("Готово. Пришли снимок этого экрана.");

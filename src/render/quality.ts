@@ -30,6 +30,12 @@ export const PROBE = query.get("probe") === "1";
 export const CUTS = { gloss: "CUT_SKY", taps: "CUT_SUN", lamps: "CUT_LAMPS", stain: "CUT_STAIN", relief: "CUT_NRM" } as const;
 export type Cut = keyof typeof CUTS;
 /**
+ * How many times an edge is looked at. On a phone this is the last thing the picture is given, after
+ * every pixel the screen has: measured on one, a picture half again as dense without it costs what a
+ * coarser one costs with it, and shows more. `?off=msaa` never gives it.
+ */
+export const EDGES = off.has("msaa") ? 0 : LITE ? 2 : 4;
+/**
  * What the probe switches while it measures. `order`: the nearest is drawn first. `pre`: depth is drawn
  * before colour, so that a surface is worked out once for a pixel. `samples`: how many times an edge is
  * looked at. `plain`: surfaces in one colour. `things`: the track, the trains and the houses at all.
@@ -41,6 +47,6 @@ export type Cut = keyof typeof CUTS;
  */
 export const TUNE = {
   order: !off.has("order"), pre: LITE ? !off.has("pre") : on.has("pre"), shadow: !off.has("shadow"), post: !off.has("post"),
-  samples: off.has("msaa") ? 0 : LITE ? 2 : 4, ao: !off.has("ao"), smooth: !off.has("smooth"), plain: on.has("plain"), things: !off.has("things"),
+  samples: LITE ? 0 : EDGES, ao: !off.has("ao"), smooth: !off.has("smooth"), plain: on.has("plain"), things: !off.has("things"),
   native: LITE ? !off.has("native") : on.has("native"), cut: (Object.keys(CUTS) as Cut[]).filter((c) => off.has(c)), slant: off.has("slant") ? 1 : LITE ? 4 : 8,
 };
