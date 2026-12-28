@@ -3,7 +3,7 @@ import { type Deck, Player, Playlist } from "./music/deck";
 import { judge, type Move, Music, PARTS, WINDOW } from "./music/score";
 import { probe } from "./probe";
 import { PROBE, STATS } from "./render/quality";
-import { Stage } from "./render/scene";
+import { Stage, type View } from "./render/scene";
 import { DT, speedAt } from "./sim/frame";
 import { near } from "./sim/obstacle";
 import { BEAT, CHARGE, type Input, Runner, type RunnerEvent } from "./sim/runner";
@@ -104,11 +104,12 @@ function start() {
   if (mode === "list") player ??= new Player(sound.context!, sound.muted);
   begin(false);
   sound.reset();
+  ran.n = ran.ms = ran.late = 0; before = performance.now();
   show("run");
   stage.flash = 0.7;
 }
 function pause() { if (screen === "run") { show("paused"); sound.sleep(); $("resume").focus(); } }
-function resume() { if (screen === "paused") { show("run"); sound.wake(); last = performance.now(); } }
+function resume() { if (screen === "paused") { show("run"); sound.wake(); last = before = performance.now(); } }
 
 /** Back to where the kind of run is chosen. */
 function leave() {
@@ -311,18 +312,55 @@ let last = performance.now(), unseen = 0;
 /** `?stats=1`: what the picture costs, said twice a second in a corner. */
 const meter = STATS ? document.body.appendChild(Object.assign(document.createElement("pre"), { id: "cost" })) : null;
 let said = last, before = last, drawn = 0, worst = 0;
+/**
+ * The run that is on, or the last one: how many pictures it had, in how long, how many of them came
+ * later than the screen could have shown them, and between which densities. It stays in the corner
+ * after the run, where it can be read at leisure.
+ */
+const ran = { n: 0, ms: 0, late: 0, low: 0, high: 0 };
+/** How often the screen asks for a picture: the shortest it has been seen to wait, a few odd ones aside. */
+let tick = Infinity, asked = last;
+const waits: number[] = [];
+function vsync(now: number) {
+  waits.push(now - asked); asked = now;
+  if (waits.length < 40) return;
+  tick = Math.min(tick, waits.sort((a, b) => a - b)[10]);
+  waits.length = 0;
+}
 function measure(now: number) {
   if (!meter) return;
-  drawn++; worst = Math.max(worst, now - before); before = now;
+  const took = now - before, c = stage.cost;
+  drawn++; worst = Math.max(worst, took); before = now;
+  if (screen === "run" && took < 250) {
+    // a picture is given the screen's first turn that the game takes: every one, or every second on a fast screen
+    const each = tick < Infinity ? tick : 1000 / 60, turn = Math.ceil(10.5 / each - 0.05) * each;
+    ran.low = ran.n ? Math.min(ran.low, c.density) : c.density; ran.high = ran.n ? Math.max(ran.high, c.density) : c.density;
+    ran.n++; ran.ms += took; if (took > turn * 1.4) ran.late++;
+  }
   if (now - said < 500) return;
-  const c = stage.cost;
-  meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов`;
+  const hz = tick < Infinity ? ` · экран ${Math.round(1000 / tick)} Гц` : "";
+  const run = ran.n > 30 ? `\nзабег: ${Math.round((ran.n * 1000) / ran.ms)} к/с · опоздало ${Math.round((ran.late * 100) / ran.n)} % кадров\nплотность в забеге ${ran.low.toFixed(2)}–${ran.high.toFixed(2)}` : "";
+  meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс${hz}\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов${run}`;
   said = now; drawn = 0; worst = 0;
 }
 /** The probe makes its own pictures, one after another, and the screen's turn is passed over meanwhile. */
 let probing = PROBE;
+/** What the last picture was made of. */
+let seen: View | null = null;
+/** Runs to a place of a given track by itself: for looking at it, and for timing the same picture every time. */
+function jump(seed: number, metres: number, to: Screen = "run") {
+  begin(true, seed); show(to);
+  while (runner.s < metres && !runner.dead) {
+    if (runner.s >= built) { track.extend(runner.s); built = runner.s + 8; }
+    pilot!.step(); runner.step(); if (mode !== "coins") runner.gain((CHARGE / BOARD_IN) * DT, 0);
+    for (const e of runner.events) if (e.type === "note") music.take(e.tone);
+    runner.events = [];
+  }
+  sector = Math.floor(runner.s / SECTOR); stage.reset(runner); parts();
+}
 function frame(now: number) {
   requestAnimationFrame(frame);
+  if (meter) vsync(now);
   if (!probing) step(now);
 }
 function step(now: number) {
@@ -382,7 +420,7 @@ function step(now: number) {
   sound.tick(t, rate, { live, dead: runner.dead, hunted: runner.hunted > 0, streak, rain: stage.rain, board, stride: runner.grounded && runner.slide <= 0 }, real);
   player?.tick(t, rate, { live: (live || won) && mode === "list" && !pilot, dead: runner.dead }); // behind the count its last sound dies away by itself
   const s = runner.dead ? runner.s : runner.s + speedAt(runner.s) * bank;
-  stage.render({ track, runner, music, s, t, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time, screen === "run" ? real : 0);
+  stage.render(seen = { track, runner, music, s, t, phase: runner.dead ? phase : s, menu, deadFor }, dt || real, time, screen === "run" ? real : 0);
   measure(now);
   if (screen === "run") paint();
 }
@@ -493,7 +531,14 @@ window.addEventListener("blur", pause); // a run does not go on behind another w
 
 begin(true);
 songs();
-if (PROBE) void probe(stage, step).then(() => { probing = false; });
+if (PROBE) {
+  const own = mode;
+  void probe(stage, {
+    step,
+    place(metres) { mode = "notes"; jump(7, metres); },
+    again() { if (seen) stage.render(seen, 0, time); },
+  }).then(() => { mode = own; begin(true); show("menu"); probing = false; });
+}
 if (import.meta.env.DEV) {
   // for looking at a given place: __game.jump(seed, metres) runs there by itself
   Object.assign(window, { __game: {
@@ -502,16 +547,7 @@ if (import.meta.env.DEV) {
     /** The clock everything moves by, for taking the same picture twice. */
     set time(t: number) { time = t; },
     mode(m: Play) { mode = m; document.body.dataset.mode = m; },
-    jump(seed: number, metres: number, screenName: Screen = "run") {
-      begin(true, seed); show(screenName);
-      while (runner.s < metres && !runner.dead) {
-        if (runner.s >= built) { track.extend(runner.s); built = runner.s + 8; }
-        pilot!.step(); runner.step(); if (mode !== "coins") runner.gain((CHARGE / BOARD_IN) * DT, 0);
-        for (const e of runner.events) if (e.type === "note") music.take(e.tone);
-        runner.events = [];
-      }
-      sector = Math.floor(runner.s / SECTOR); stage.reset(runner); parts();
-    },
+    jump,
   } });
 }
 requestAnimationFrame(frame);

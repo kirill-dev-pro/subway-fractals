@@ -2,58 +2,84 @@ import { TUNE } from "./render/quality";
 import type { Stage } from "./render/scene";
 
 /**
- * `?probe=1`: what every part of the picture costs on the device at hand. The picture behind the menu
- * is made over and over, each time with one part left out or put in, and each time it is waited for
- * until it is really there: the time that takes is the cost, whatever the screen's own pace. The list
- * stays on the screen to be read or sent on.
+ * `?probe=1`: what every part of the picture costs on the device at hand. One picture of a run, the
+ * same every time, is made over and over, each time with one part left out or put in, and each time
+ * it is waited for until it is really there: the time that takes is the cost, whatever the screen's
+ * own pace. The list stays on the screen to be read or sent on.
+ *
+ * `step` moves the game on by a picture, `place` runs to a place of a track, `again` makes the last
+ * picture once more with nothing in it moved.
  */
-export async function probe(stage: Stage, step: (now: number) => void) {
+export async function probe(stage: Stage, game: { step: (now: number) => void; place: (metres: number) => void; again: () => void }) {
   const out = document.body.appendChild(Object.assign(document.createElement("pre"), { id: "probe" }));
   const lines: string[] = [], say = (line: string) => { lines.push(line); out.textContent = lines.join("\n"); };
   const rest = (ms = 30) => new Promise<void>((done) => setTimeout(done, ms));
   let clock = performance.now();
   /** Pictures are asked for in a row and waited for together: milliseconds for one of them. */
-  const batch = (n: number) => { const from = performance.now(); for (let i = 0; i < n; i++) { clock += 40; step(clock); } stage.finish(); return (performance.now() - from) / n; };
+  const batch = (n: number) => { const from = performance.now(); for (let i = 0; i < n; i++) game.again(); stage.finish(); return (performance.now() - from) / n; };
   /**
-   * The best of the batches made in most of a second, after a third of a second of the same work: a
+   * The best of the batches made in half a second, after a quarter of a second of the same work: a
    * chip that has been idle runs slowly at first, and a change of the picture's making costs its first
    * pictures more than the ones after.
    */
   const time = async () => {
     await rest();
-    for (let from = performance.now(); performance.now() - from < 300;) batch(3);
+    for (let from = performance.now(); performance.now() - from < 250;) batch(3);
     let best = Infinity;
-    for (let from = performance.now(); performance.now() - from < 700;) best = Math.min(best, batch(6));
+    for (let from = performance.now(); performance.now() - from < 450;) best = Math.min(best, batch(6));
     return best;
   };
-  const row = async (name: string, set: () => void, density: number) => {
+  const ms = (v: number) => v.toFixed(v < 5 ? 2 : 1).padStart(5);
+  /** The picture made as `set` leaves `TUNE`, and `TUNE` put back. */
+  const timed = async (set: () => void, density: number) => {
     const was = { ...TUNE };
     set(); stage.tune(density);
-    const ms = await time(), { width, height } = stage.cost;
-    say(`${ms.toFixed(ms < 5 ? 2 : 1).padStart(6)} мс  ${name}  ${width}×${height}`);
+    const took = await time();
     Object.assign(TUNE, was); stage.tune(density);
-    return ms;
+    return took;
+  };
+  /**
+   * A phone runs slower as it warms and faster as it cools, within the minute this takes: so a change
+   * is timed right beside the picture as it is, and what is said of it is how the two differ.
+   */
+  const plain: number[] = [];
+  const row = async (name: string, set: () => void, density: number) => {
+    const with_ = await timed(set, density), without = await timed(() => {}, density);
+    plain.push(without);
+    const by = Math.round((with_ / without - 1) * 100);
+    say(`  ${ms(with_)} мс  ${ms(without)}  ${(by > 0 ? "+" : by < 0 ? "−" : " ") + String(Math.abs(by)).padStart(2)} %  ${name}`);
   };
 
   // how often the screen itself asks for a picture
   const beats: number[] = [];
   await new Promise<void>((done) => { const beat = (t: number) => { beats.push(t); if (beats.length < 24) requestAnimationFrame(beat); else done(); }; requestAnimationFrame(beat); });
-  const hz = Math.round(1000 / ((beats[23] - beats[3]) / 20));
+  const gaps = beats.slice(1).map((t, i) => t - beats[i]).sort((a, b) => a - b), hz = Math.round(1000 / gaps[gaps.length >> 1]); // the middle one: a page that has just opened misses some
   const full = devicePixelRatio, start = stage.cost.density, mid = Math.min(full, 1.5);
   say(`Замер · ${stage.chip}`);
   say(`страница ${innerWidth}×${innerHeight} · точек на пиксель ${full.toFixed(2)} · экран ${hz} Гц`);
   say("");
-  const steps = [...new Set([1.1, 1.5, 2, full].map((d) => Math.min(d, full)))], named = (d: number) => `плотность ${d.toFixed(2)}${d === full ? " (полная)" : ""}`;
-  say("Как сейчас, при разной плотности:");
-  for (const d of steps) await row(named(d), () => {}, d);
+  // a busy place a mile into a run; she runs there for a second, and the camera comes to rest behind her
+  game.place(1600);
+  for (let i = 0; i < 60; i++) game.step(clock += 17);
+  // the script's own share, before anything is changed: the same pictures, not waited for
+  stage.tune(1.1);
+  await rest();
+  for (let from = performance.now(); performance.now() - from < 250;) batch(3);
+  const from = performance.now();
+  for (let i = 0; i < 16; i++) game.again();
+  say(`  ${ms((performance.now() - from) / 16)} мс  только скрипт, без ожидания видеокарты`);
+  stage.finish();
   say("");
-  say("Без сглаживания краёв (MSAA):");
-  for (const d of steps) await row(named(d), () => { TUNE.samples = 0; }, d);
+  say("Плотность: как сейчас / без сглаживания краёв (MSAA)");
+  for (const d of [...new Set([1.1, 1.5, 2, full].map((d) => Math.min(d, full)))]) {
+    const a = await timed(() => {}, d), { width, height } = stage.cost, b = await timed(() => { TUNE.samples = 0; }, d);
+    say(`  ${d.toFixed(2)}  ${`${width}×${height}`.padEnd(9)}  ${ms(a)} мс / ${ms(b)} мс${d === full ? "  полная" : ""}`);
+  }
   say("");
-  say(`Что сколько стоит, плотность ${mid.toFixed(2)}:`);
-  await row("как сейчас", () => {}, mid);
-  await row("без отдельного прохода глубины", () => { TUNE.pre = false; }, mid);
-  await row("вывод в размере сцены, а не экрана", () => { TUNE.native = false; }, mid);
+  say(`Что сколько стоит при плотности ${mid.toFixed(2)}.`);
+  say("Время, рядом как сейчас в ту же секунду, разница:");
+  await row("без прохода глубины", () => { TUNE.pre = false; }, mid);
+  await row("вывод в размере сцены", () => { TUNE.native = false; }, mid);
   await row("без постобработки совсем", () => { TUNE.post = false; }, mid);
   await row("поверхности одним цветом", () => { TUNE.plain = true; }, mid);
   await row("без путей, поездов и домов", () => { TUNE.things = false; }, mid);
@@ -67,13 +93,10 @@ export async function probe(stage: Stage, step: (now: number) => void) {
   await row("картинки сбоку в один взгляд", () => { TUNE.slant = 1; }, mid);
   await row("всё это сразу", () => { TUNE.cut = ["gloss", "taps", "lamps", "stain", "relief"]; TUNE.slant = 1; }, mid);
   await row("всё это сразу и без MSAA", () => { TUNE.cut = ["gloss", "taps", "lamps", "stain", "relief"]; TUNE.slant = 1; TUNE.samples = 0; }, mid);
-  // the script's own share: the same pictures, not waited for
-  stage.tune(1.1);
-  await rest();
-  const from = performance.now();
-  for (let i = 0; i < 16; i++) { clock += 40; step(clock); }
-  say(`${((performance.now() - from) / 16).toFixed(1).padStart(6)} мс  только скрипт, без ожидания видеокарты`);
-  stage.finish();
+  const low = Math.min(...plain), high = Math.max(...plain);
+  say("");
+  say(`Как сейчас за время замера: от ${ms(low).trim()} до ${ms(high).trim()} мс.`);
+  if (high > low * 1.25) say("Телефон менял скорость: верь разнице, а не\nмиллисекундам. Точнее выйдет на остывшем.");
   stage.tune(start);
   say("");
   say("Готово. Пришли снимок этого экрана.");
