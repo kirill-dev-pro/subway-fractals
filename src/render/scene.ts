@@ -399,6 +399,13 @@ export class Stage {
       const left = i > 0 && (mask >> (i - 1)) & 1, right = i < 3 && (mask >> i) & 1;
       return left && right ? 1 : left ? 2 : right ? 3 : 0;
     };
+    // a lamp post would stand up into a train that crosses low over its deck: where one crosses, the fence has none
+    const crossed = new Set<number>();
+    for (const o of track.obstacles) {
+      if (o.kind !== "cross") continue;
+      const c = o.m + o.len / 2, k = Math.floor(c / MOD);
+      if (Math.abs(c - (k + 0.5) * MOD) < o.len / 2 + 0.4) crossed.add(k);
+    }
     for (let k = Math.floor((s - 13) / MOD); k < (s + END) / MOD; k++) {
       for (let f = 0; f < 4; f++) {
         const face = f as Face, mask = track.tracks(face, k);
@@ -419,7 +426,7 @@ export class Stage {
           const starts = line(before, i) !== kind, ends = line(after, i) !== kind;
           if (starts) this.pools[kind === 2 ? "rimEndR" : "rimEndL"].add(this.m, h);
           if (kind === 3) this.m.multiply(back);
-          this.pools[h < 0.75 ? "rim" : "rimLamp"].add(this.m, h);
+          this.pools[h < 0.75 || crossed.has(k) ? "rim" : "rimLamp"].add(this.m, h);
           if (ends) this.pools.rimBrink.add(this.m, h);
         }
       }

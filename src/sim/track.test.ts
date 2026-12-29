@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DT, mulberry } from "./frame";
+import { DT, type Face, H, LANE, laneAt, laneU, MOD, mulberry, RIGHT, TRAIN_H } from "./frame";
 import { distinct, traps } from "./explore";
 import { HALF_BEAT, type Note, Runner } from "./runner";
 import { type Mode, Pilot, Track, TURN_LEN } from "./track";
@@ -44,7 +44,7 @@ test("the way keeps time: its moves fall on halves of a beat", () => {
     for (const t of play(seed, 5000).seen.moves.values()) { all++; if (Math.abs(t / HALF_BEAT - Math.round(t / HALF_BEAT)) * HALF_BEAT < DT * 1.01) on++; }
   }
   console.log({ moves: all, off: all - on });
-  expect(all).toBeGreaterThan(20 * 150);
+  expect(all).toBeGreaterThan(20 * 130); // some 150 a track, a few more or fewer with every change to what else draws lots
   expect(on / all).toBeGreaterThan(0.99);
 });
 
@@ -186,6 +186,41 @@ test("lone tracks are common, and whole decks get blocked beside them", () => {
   expect(one).toBeGreaterThan(three * 0.2);
   expect(sidings).toBeGreaterThan(40);
   expect(blocked / sidings).toBeGreaterThan(0.75); // the rest got a barrier on one of the tracks instead of a train
+});
+
+test("a crossing train goes through a deck only where there is an opening for it", () => {
+  const found: string[] = [];
+  let all = 0, through = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const track = new Track(seed), seen = new Set<number>();
+    for (let s = 0; s < 5000; s += 20) {
+      track.extend(s);
+      for (const o of track.obstacles) {
+        if (o.kind !== "cross" || seen.has(o.id) || o.m < s || o.m > s + 150) continue;
+        seen.add(o.id); all++;
+        const mid = (o.axis === "x" ? o.rect[2] + o.rect[3] : o.rect[0] + o.rect[1]) / 2, where = `seed ${seed}, ${o.m.toFixed(0)} m, along ${o.axis} at ${mid.toFixed(1)}`;
+        const decks = (f: Face, a: number, b: number) => { const list: number[] = []; for (let k = Math.floor(a / MOD); k <= Math.floor(b / MOD); k++) list.push(track.tracks(f, k)); return list; };
+        for (const f of (o.axis === "x" ? [1, 3] : [0, 2]) as Face[]) {
+          const u = mid * (o.axis === "x" ? RIGHT[f][1] : RIGHT[f][0]), lane = laneAt(u);
+          // the opening and its collar lie on one track from end to end
+          if (Math.abs(u - laneU(lane)) < 0.01 && decks(f, o.m - 1.05, o.m + 4.05).every((m) => m & (1 << lane))) { through++; continue; }
+          // or the train meets neither a track nor the fence beside the outermost one
+          for (const mask of decks(f, o.m, o.m + o.len)) for (let l = 0; l < 3; l++) {
+            if (!(mask & (1 << l))) continue;
+            const c = laneU(l), from = c - LANE / 2 - (mask & (1 << (l - 1)) ? 0 : 1.45), to = c + LANE / 2 + (mask & (1 << (l + 1)) ? 0 : 1.45);
+            if (u + TRAIN_H / 2 > from && u - TRAIN_H / 2 < to) found.push(`${where}: through face ${f}`);
+          }
+        }
+        // close to a face it lies along it: there is no deck there
+        const beside = (o.axis === "x" ? (mid < 0 ? 0 : 2) : mid < 0 ? 3 : 1) as Face;
+        if (Math.abs(mid) > H - TRAIN_H && decks(beside, o.m, o.m + o.len).some((m) => m)) found.push(`${where}: along face ${beside}`);
+      }
+    }
+  }
+  console.log({ crossings: all, perKm: +(all / 100).toFixed(1), openings: through });
+  expect(found).toEqual([]);
+  expect(all).toBeGreaterThan(20 * 5 * 3); // and they are still common
+  expect(through).toBeGreaterThan(all * 0.5);
 });
 
 test("no deck ends without a way off it", () => {

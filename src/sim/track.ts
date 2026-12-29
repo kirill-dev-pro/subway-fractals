@@ -495,7 +495,7 @@ export class Track implements Ground {
     const here = this.path[this.index(s)].face, beat = this.mode === "beat";
     const face = beat || this.rng() < 0.45 ? here : turn(here, 1 + Math.floor(this.rng() * 3));
     const lane = Math.floor(this.rng() * 3), cars = 1 + Math.floor(this.rng() * 4);
-    const kind = this.pick<string>([["come", 9], ["go", 4], ["stand", 0.8], ["low", beat ? 0 : 0.5], ["high", beat ? 0 : 0.4], ["cross", beat || s < 500 || this.turning(s) || this.turning(s + 12) ? 0 : 0.3 + 0.25 * hard]]);
+    const kind = this.pick<string>([["come", 9], ["go", 4], ["stand", 0.8], ["low", beat ? 0 : 0.5], ["high", beat ? 0 : 0.4], ["cross", beat || s < 500 || this.turning(s) || this.turning(s + 12) ? 0 : 0.33 + 0.28 * hard]]);
     switch (kind) {
       case "come": return Ob.train(s, face, lane, cars, 0.3 + this.rng() * 0.45);
       case "go": return Ob.train(s, face, lane, cars, -0.15 - this.rng() * 0.3);
@@ -503,11 +503,39 @@ export class Track implements Ground {
       case "low": return Ob.low(s, face, lane);
       case "high": return Ob.high(s, face, lane);
       default: {
-        const wall = H - TRAIN_H / 2;
-        const offset = [-wall, -LANE, 0, 0, LANE, wall][Math.floor(this.rng() * 6)];
-        return Ob.cross(s, this.rng() < 0.5 ? "x" : "y", offset, this.rng() < 0.5 ? 1 : -1, this.rng() < 0.6 ? 0 : (this.rng() - 0.5) * 60);
+        // of all the ways across, the first one that is open
+        const wall = H - TRAIN_H / 2, offsets = [-wall, -LANE, 0, 0, LANE, wall], first = Math.floor(this.rng() * 12);
+        const dir = this.rng() < 0.5 ? 1 : -1, phase = this.rng() < 0.6 ? 0 : (this.rng() - 0.5) * 60;
+        let way = first;
+        for (let i = 0; i < 12 && !this.opens(s, way < 6 ? "x" : "y", offsets[way % 6]); i++) way = (first + i + 1) % 12;
+        return Ob.cross(s, way < 6 ? "x" : "y", offsets[way % 6], dir, phase);
       }
     }
+  }
+
+  /**
+   * A crossing train goes through two faces of the shaft, and close to a third it lies along it. A deck it goes
+   * through has an opening for it, cut round the middle of a track that is there for the opening's whole length.
+   * A deck it would only graze, or lie on, has none: that way it may not go.
+   */
+  private opens(m: number, axis: "x" | "y", offset: number) {
+    const decks = (f: Face) => {
+      let all = 7, any = 0;
+      for (let k = Math.floor((m - 2) / MOD); k <= Math.floor((m + Ob.CROSS_W + 2) / MOD); k++) { const t = this.tracks(f, k); all &= t; any |= t; }
+      return { all, any };
+    };
+    for (const f of (axis === "x" ? [1, 3] : [0, 2]) as Face[]) {
+      const u = offset * (axis === "x" ? RIGHT[f][1] : RIGHT[f][0]), lane = laneAt(u), { all, any } = decks(f);
+      if (Math.abs(u - laneU(lane)) < 0.01 && all & (1 << lane)) continue;
+      // nothing of the deck may be where it goes: no track, and no fence along the outermost one
+      for (let l = 0; l < 3; l++) {
+        if (!(any & (1 << l))) continue;
+        const c = laneU(l), fence = (side: number) => (any & (1 << (l + side)) ? 0 : 1.7);
+        if (u + TRAIN_H / 2 + 0.3 > c - LANE / 2 - fence(-1) && u - TRAIN_H / 2 - 0.3 < c + LANE / 2 + fence(1)) return false;
+      }
+    }
+    if (Math.abs(offset) < LANE + 0.1) return true;
+    return !decks(axis === "x" ? (offset < 0 ? 0 : 2) : offset < 0 ? 3 : 1).any;
   }
 
   private offer(o: Obstacle): boolean {
@@ -525,7 +553,7 @@ export class Track implements Ground {
   }
 
   private supported(o: Obstacle) {
-    if (o.kind === "cross") return true;
+    if (o.kind === "cross") return this.opens(o.m, o.axis, (o.axis === "x" ? o.rect[2] + o.rect[3] : o.rect[0] + o.rect[1]) / 2);
     const [a, b] = Ob.sweep(o);
     if (b > this.slabTo) return false;
     for (let k = Math.floor((a - 1) / MOD); k <= Math.floor((b + 1) / MOD); k++) if (!(this.tracks(o.face, k) & (1 << o.lane))) return false;
