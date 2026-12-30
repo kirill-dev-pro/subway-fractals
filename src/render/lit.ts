@@ -22,11 +22,11 @@ attribute vec4 aFx; // seed, lamps on, brightness, how far along the track
 #else
 uniform vec3 uFx;
 #endif
+#ifdef PARTS // one mesh of many parts, each moved by itself: which part a corner belongs to, and where the parts are
+attribute float aPart; uniform vec4 uPart[PARTS * 3]; uniform vec3 uPartFx[PARTS];
+#endif
 varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC; varying float vFar;
 invariant gl_Position; // drawn twice, for depth and for colour: both times to the same place, to the last bit
-#ifdef IDS
-flat varying vec3 vId; // for counting: every triangle in a colour of its own
-#endif
 ${BEND}
 void main() {
   mat4 m = modelMatrix;
@@ -39,12 +39,13 @@ void main() {
 #else
   fx = uFx; vFar = 0.0;
 #endif
+#ifdef PARTS
+  int part = int(aPart + 0.5);
+  m = transpose(mat4(uPart[part * 3], uPart[part * 3 + 1], uPart[part * 3 + 2], vec4(0.0, 0.0, 0.0, 1.0)));
+  fx = uPartFx[part];
+#endif
   vec4 w = m * vec4(position, 1.0);
   vP = w.xyz;
-#ifdef IDS
-  uint id = (floatBitsToUint(w.x) * 73856093u) ^ (floatBitsToUint(w.y) * 19349663u) ^ (floatBitsToUint(w.z) * 83492791u) ^ (uint(gl_VertexID / 3) * 2654435761u);
-  vId = vec3(float(id & 255u), float((id >> 8) & 255u), float((id >> 16) & 255u) + 1.0) / 256.0;
-#endif
   vN = normalize(mat3(m) * normal);
 #ifdef CURVED
   vFar = -vP.z;
@@ -64,9 +65,6 @@ uniform vec3 uFeet, uUp, uAccent, uGlow; uniform vec4 uWave;
 uniform vec4 uLPos[${LIGHTS}], uLDir[${LIGHTS}], uLBall[${LIGHTS}]; uniform vec3 uLCol[${LIGHTS}]; uniform int uLCount;
 uniform vec3 uSun, uSunCol; uniform mat3 uSky; uniform mat4 uShadowM; uniform highp sampler2D uShadowT;
 varying vec3 vP, vN, vL, vLN, vM, vFx; varying vec4 vC; varying float vFar;
-#ifdef IDS
-flat varying vec3 vId;
-#endif
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 void dissolve() { // whatever gets between the camera and the runner
@@ -108,6 +106,7 @@ export class Shadow {
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 420);
   private rigid = this.flat(false);
   private curved = this.flat(true);
+  private figure: THREE.ShaderMaterial | null = null;
 
   constructor() {
     const depthTexture = new THREE.DepthTexture(SIZE, SIZE, THREE.UnsignedIntType);
@@ -115,9 +114,9 @@ export class Shadow {
     SKY.uShadowT.value = depthTexture;
   }
 
-  private flat(curved: boolean) {
+  private flat(curved: boolean, defines: Record<string, number> = {}, more: Record<string, THREE.IUniform> = {}) {
     return new THREE.ShaderMaterial({
-      defines: curved ? { CURVED: 1 } : {}, uniforms: { ...U, uFx: { value: new THREE.Vector3() } }, side: THREE.DoubleSide, colorWrite: false,
+      defines: { ...(curved ? { CURVED: 1 } : {}), ...defines }, uniforms: { ...U, uFx: { value: new THREE.Vector3() }, ...more }, side: THREE.DoubleSide, colorWrite: false,
       vertexShader: VERT_LIT, fragmentShader: "void main() { gl_FragColor = vec4(1.0); }",
     });
   }
@@ -137,11 +136,11 @@ export class Shadow {
     const kept: [THREE.Mesh, THREE.Material | THREE.Material[]][] = [], hidden: THREE.Object3D[] = [];
     const swap = (m: THREE.Mesh, to: THREE.Material) => { kept.push([m, m.material]); m.material = to; };
     for (const p of pools) {
-      if (p.casts) { swap(p.mesh, p.curved ? this.curved : this.rigid); p.mesh.visible = true; }
+      if (p.casts) { if (p.count) { swap(p.mesh, p.curved ? this.curved : this.rigid); p.mesh.visible = true; } }
       else if (p.mesh.visible) { p.mesh.visible = false; hidden.push(p.mesh); }
     }
     for (const o of others) if (o.visible) { o.visible = false; hidden.push(o); }
-    hero.root.traverse((o) => { if (o instanceof THREE.Mesh) swap(o, this.rigid); });
+    swap(hero.mesh, this.figure ??= this.flat(false, { PARTS: hero.palette.uPartFx.value.length / 3 }, hero.palette));
     gl.autoClear = true;
     gl.setRenderTarget(this.target);
     gl.render(scene, cam);

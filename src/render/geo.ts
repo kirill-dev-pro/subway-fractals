@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 
 export type P3 = [number, number, number];
 /** Surface: metres a picture covers, how metallic it is, and which kind of lamp it is (see the shader). */
@@ -159,7 +160,8 @@ export class Geo {
     g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute("aM", new THREE.Float32BufferAttribute(this.mat, 3));
     if (this.col.length) g.setAttribute("aC", new THREE.Float32BufferAttribute(this.col, 4));
-    return g;
+    // the two halves of a flat face share two corners, and a round one shares most: each corner is worked out once, not once for every face it is in
+    return mergeVertices(g);
   }
 }
 const avg = (p: [number, number][], i: 0 | 1) => p.reduce((a, q) => a + q[i], 0) / p.length;

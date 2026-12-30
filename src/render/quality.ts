@@ -42,8 +42,10 @@ export const EDGES = off.has("msaa") ? 0 : LITE ? 2 : 4;
  * `native`: the last pass gives every pixel of the screen its own, whatever size the scene is made in.
  * `cut`: what is left out of a surface. `slant`: how many looks a picture seen from the side is given.
  *
- * A phone draws depth first and shows its picture at the screen's own size: measured on one, the first
- * halves the time of a frame and changes no pixel, and the second costs nothing that could be measured.
+ * A phone draws depth first: measured on one, that halves the time of a frame and changes no pixel.
+ * It starts out showing its picture at the screen's own size; measured on the same one, that takes a
+ * tenth of a frame, so a phone that cannot hold all its pixels may be better off without: the stage
+ * decides that from what a picture is timed to cost (`Stage.spare`).
  */
 export const TUNE = {
   order: !off.has("order"), pre: LITE ? !off.has("pre") : on.has("pre"), shadow: !off.has("shadow"), post: !off.has("post"),

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { pipe } from "./city-geo";
 import { Geo, type Mat, NEON, type P3, round } from "./geo";
 import { LIT } from "./lit";
@@ -333,17 +334,33 @@ export class Hero {
   private head = new THREE.Group();
   private knot = new THREE.Object3D();
   private deck = new THREE.Group();
+  private board: THREE.Object3D;
   private arms: Limb[];
   private legs: Limb[];
-  private links: { mesh: THREE.Mesh; fx: THREE.Vector3; part: number }[] = [];
+  private links: { mesh: THREE.Object3D; fx: THREE.Vector3; part: number }[] = [];
+  /**
+   * All of her is one mesh, drawn at once: every part of her knows which it is, and the mesh is told
+   * where each part is and how it glows. `where` holds three rows of each part's place, `glows` its
+   * seed, glow and brightness.
+   */
+  readonly mesh: THREE.Mesh;
+  readonly palette: { uPart: { value: Float32Array }; uPartFx: { value: Float32Array } };
+  private parts: { at: THREE.Object3D; fx: THREE.Vector3 }[] = [];
   private pts = Array.from({ length: LINKS + 1 }, () => new THREE.Vector3());
   private was = Array.from({ length: LINKS + 1 }, () => new THREE.Vector3());
   private hung = false;
   private away = 9; // seconds since the board left her
   private blend: Record<Pose, number> = { run: 1, air: 0, tuck: 0, slide: 0, turn: 0, fall: 0 };
 
-  constructor(material: (fx: THREE.Vector3) => THREE.Material) {
-    const mat = material(this.fx), mesh = (g: THREE.BufferGeometry, m = mat) => new THREE.Mesh(g, m);
+  constructor(material: (parts: number, palette: Hero["palette"]) => THREE.Material) {
+    const made: THREE.BufferGeometry[] = [];
+    // a piece is a shape that goes wherever the thing it is put in goes: `mesh` gives that thing back, to be put there
+    const piece = (g: THREE.BufferGeometry, at: THREE.Object3D, fx = this.fx) => {
+      g = g.clone(); // both feet are one shape
+      g.setAttribute("aPart", new THREE.BufferAttribute(new Float32Array(g.getAttribute("position").count).fill(this.parts.length), 1));
+      made.push(g); this.parts.push({ at, fx });
+    };
+    const mesh = (g: THREE.BufferGeometry) => { const at = new THREE.Object3D(); piece(g, at); return at; };
     this.root.add(this.figure);
     this.figure.add(this.hips, this.deck);
     this.hips.add(mesh(pelvis()), this.chest);
@@ -352,7 +369,7 @@ export class Hero {
     this.head.position.y = 0.405;
     this.head.add(mesh(head()), this.knot);
     this.knot.position.set(0, 0.168, 0.156);
-    this.deck.add(mesh(board()));
+    this.deck.add(this.board = mesh(board()));
     const limb = (parent: THREE.Object3D, x: number, y: number, len: number, a: THREE.BufferGeometry, b: THREE.BufferGeometry, c?: THREE.BufferGeometry, at = 0): Limb => {
       const upper = new THREE.Group(), lower = new THREE.Group(), end = new THREE.Group();
       upper.position.set(x, y, 0); lower.position.y = -len; end.position.y = -at;
@@ -367,12 +384,28 @@ export class Hero {
     // the plait: two turns of her own colour, then three for each part of the music
     for (let i = 0; i < LINKS; i++) {
       const part = Math.floor((i - 2) / 3), c = part < 0 ? C.hair : [...TONES[part].toArray(), HAIR], fx = new THREE.Vector3(0, 0, 1), r = 0.034 - 0.015 * (i / LINKS);
-      const m = mesh(link(c, r, LINK, i % 2 > 0), material(fx));
-      if (i === LINKS - 1) m.add(mesh(tuft(c), m.material as THREE.Material));
+      const m = new THREE.Object3D();
+      piece(link(c, r, LINK, i % 2 > 0), m, fx);
+      if (i === LINKS - 1) piece(tuft(c), m, fx);
       this.links.push({ mesh: m, fx, part });
       this.root.add(m);
     }
-    this.root.traverse((o) => { o.frustumCulled = false; });
+    const n = this.parts.length, all = mergeGeometries(made);
+    if (!all) throw new Error("her parts do not go together");
+    this.palette = { uPart: { value: new Float32Array(n * 12) }, uPartFx: { value: new Float32Array(n * 3) } };
+    this.mesh = new THREE.Mesh(all, material(n, this.palette));
+    this.mesh.frustumCulled = false;
+    this.root.add(this.mesh);
+  }
+
+  /** Tells the mesh where every part of her is now. A part that is put away is nowhere: it has no size. */
+  private place() {
+    const where = this.palette.uPart.value, glows = this.palette.uPartFx.value;
+    this.parts.forEach(({ at, fx }, i) => {
+      const e = at.matrixWorld.elements, k = at === this.board && !this.deck.visible ? 0 : 1;
+      for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) where[i * 12 + row * 4 + col] = e[col * 4 + row] * (col < 3 ? k : 1);
+      glows[i * 3] = fx.x; glows[i * 3 + 1] = fx.y; glows[i * 3 + 2] = fx.z;
+    });
   }
 
   /** She is somewhere else all at once: what hangs from her comes with her as it hung, and is not whipped after her. */
@@ -470,7 +503,9 @@ export class Hero {
       l.mesh.quaternion.setFromUnitVectors(Y, V3);
       l.mesh.scale.setScalar(this.figure.scale.x);
       l.fx.y = l.part < 0 ? 0 : o.glow[l.part];
+      l.mesh.updateMatrixWorld();
     });
+    this.place();
   }
 }
 const V0 = new THREE.Vector3(), V1 = new THREE.Vector3(), V2 = new THREE.Vector3(), V3 = new THREE.Vector3(), V4 = new THREE.Vector3(), SIDE = new THREE.Vector3();

@@ -28,7 +28,7 @@ const C = {
   uCol: { value: null as THREE.DataArrayTexture | null }, uNrm: { value: null as THREE.DataArrayTexture | null },
   uSkyA: { value: null as THREE.Texture | null }, uSkyB: { value: null as THREE.Texture | null }, uSkyMix: { value: 1 },
   uAtA: { value: new THREE.Vector4() }, uAtB: { value: new THREE.Vector4() }, uSkyGain: { value: 1 }, uHaze: { value: new THREE.Color() }, uWet: { value: 0 }, uRain: { value: 0 },
-  uAround: { value: null as THREE.Texture | null }, uAir: { value: null as THREE.Texture | null },
+  uAround: { value: null as THREE.Texture | null }, uAir: { value: null as THREE.Texture | null }, uGloss: { value: null as THREE.Texture | null },
 };
 
 const DOME = /* glsl */ `
@@ -49,42 +49,57 @@ vec3 above(vec3 q, float lod) { // asked in the sky's own frame
 vec3 dome(vec3 d, float lod) { return above(uSky * d, lod); }`;
 
 /**
- * How much light the whole sky sends to a surface that faces a given way, and what colour the air
- * far off has in a given direction. Both are the sky blurred until little is left of it, and both
- * were once worked out from the photograph for every point of every surface. They depend on the
- * direction alone: so they are gathered into two small cubes whenever the sky changes, and a
- * surface only looks its answer up.
+ * How much light the whole sky sends to a surface that faces a given way, what colour the air far
+ * off has in a given direction, and what a surface that is not smooth mirrors of the sky. All three
+ * are the sky blurred, the first two until little is left of it, and all were once worked out from
+ * the photograph for every point of every surface. They depend on the direction alone: so they are
+ * gathered into three small cubes whenever the sky changes, and a surface only looks its answer up.
+ *
+ * The third keeps as much of the sky as its `GLOSS` squares a side can hold, which is the photograph
+ * `MATT` steps down; each step down the cube is one more step down the photograph. What is smoother
+ * than that mirrors more than the cube holds, and still asks the photograph itself.
  */
-const GATHER = (air: boolean) => /* glsl */ `precision highp float; varying vec3 vD; uniform mat3 uSky; ${DOME}
+const GLOSS = 128, MATT = 3;
+type Blur = "around" | "air" | "gloss";
+const GATHER = (kind: Blur) => /* glsl */ `precision highp float; varying vec3 vD; uniform mat3 uSky; ${DOME}
 void main() {
   vec3 q = normalize(vD);
-  gl_FragColor = vec4(${air ? "above(q, 6.0)" : LITE ? "above(normalize(q + vec3(0.0, 0.36, 0.0)), 8.0)" : "above(q, 8.0) * 0.55 + above(normalize(q + vec3(0.0, 0.8, 0.0)), 7.0) * 0.45"}, 1.0);
+  gl_FragColor = vec4(${kind === "air" ? "above(q, 6.0)" : kind === "gloss" ? `above(q, ${MATT}.0)` : LITE ? "above(normalize(q + vec3(0.0, 0.36, 0.0)), 8.0)" : "above(q, 8.0) * 0.55 + above(normalize(q + vec3(0.0, 0.8, 0.0)), 7.0) * 0.45"}, 1.0);
 }`;
 class Gathered {
   private scene = new THREE.Scene();
   private box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
-  private sides = [false, true].map((air) => {
-    const target = new THREE.WebGLCubeRenderTarget(air ? 64 : 32, { type: THREE.HalfFloatType, depthBuffer: false });
+  private sides = (["around", "air", "gloss"] as Blur[]).map((kind) => {
+    const target = new THREE.WebGLCubeRenderTarget(kind === "gloss" ? GLOSS : kind === "air" ? 64 : 32, {
+      type: THREE.HalfFloatType, depthBuffer: false, ...(kind === "gloss" ? { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter } : {}),
+    });
     const material = new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthTest: false, depthWrite: false, uniforms: { ...C, uSky: { value: new THREE.Matrix3() } }, fragmentShader: GATHER(air),
+      side: THREE.BackSide, depthTest: false, depthWrite: false, uniforms: { ...C, uSky: { value: new THREE.Matrix3() } }, fragmentShader: GATHER(kind),
       vertexShader: /* glsl */ `varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     });
-    return { material, camera: new THREE.CubeCamera(0.1, 10, target), texture: target.texture };
+    return { kind, material, camera: new THREE.CubeCamera(0.1, 10, target), texture: target.texture };
   });
   private was: number[] = [];
+  private waited = 0;
   constructor() {
     this.box.frustumCulled = false;
     this.scene.add(this.box);
-    C.uAround.value = this.sides[0].texture; C.uAir.value = this.sides[1].texture;
+    C.uAround.value = this.sides[0].texture; C.uAir.value = this.sides[1].texture; C.uGloss.value = this.sides[2].texture;
   }
-  /** Gathers again if the sky is not the one it was gathered from. */
+  /**
+   * Gathers again if the sky is not the one it was gathered from. While one sky turns into the next
+   * that is every picture, and gathering is eighteen small pictures of its own: so it is done every
+   * fourth one. A blurred sky that is a twentieth of a second old cannot be told from the one of now.
+   */
   update(gl: THREE.WebGLRenderer) {
     const h = C.uHaze.value, a = C.uAtA.value, b = C.uAtB.value;
     const now = [C.uSkyA.value?.id ?? -1, C.uSkyB.value?.id ?? -1, C.uSkyMix.value, C.uSkyGain.value, h.r, h.g, h.b, a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w];
-    if (this.was.length && now.every((v, i) => Math.abs(v - this.was[i]) < 4e-4)) return; // less than the eye can tell
-    this.was = now;
+    const off = this.was.length ? Math.max(...now.map((v, i) => Math.abs(v - this.was[i]))) : Infinity;
+    if (off < 4e-4) return; // less than the eye can tell
+    if (off < 0.03 && ++this.waited < 4) return; // a small step, and the last gathering is not old
+    this.was = now; this.waited = 0;
     for (const s of this.sides) {
-      if (LITE && s === this.sides[1]) continue; // a small screen takes the air for one colour
+      if (LITE && s.kind === "air") continue; // a small screen takes the air for one colour
       this.box.material = s.material;
       s.camera.update(gl, this.scene);
     }
@@ -106,7 +121,7 @@ vec3 heavens(vec3 d) {
 const PHOTO = /* glsl */ `
 precision highp sampler2DArray;
 ${LIT} ${PACK}
-uniform sampler2DArray uCol, uNrm; uniform sampler2D uTex; uniform float uWet; uniform samplerCube uAround, uAir; uniform vec4 uHeart;
+uniform sampler2DArray uCol, uNrm; uniform sampler2D uTex; uniform float uWet; uniform samplerCube uAround, uAir, uGloss; uniform vec4 uHeart;
 ${DOME} ${HEAVENS}
 float ggx(float nh, float nl, float nv, float a) {
   float a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0;
@@ -136,9 +151,6 @@ void main() {
   #endif
   #ifdef PLAIN
   gl_FragColor = vec4(pack(vC.rgb * 0.4), 1.0); return;
-  #endif
-  #ifdef IDS
-  gl_FragColor = vec4(vId, 1.0); return;
   #endif
   vec3 V = -view / dist, N = normalize(vN);
   if (!gl_FrontFacing) N = -N;
@@ -231,8 +243,8 @@ void main() {
   vec3 R = reflect(-V, n);
   #ifdef CUT_SKY
   vec3 far_ = textureCube(uAround, uSky * R).rgb;
-  #else
-  vec3 far_ = dome(R, rough * 9.0);
+  #else // what is not smooth mirrors a sky so blurred that the cube holds all of it: only a smooth thing asks the photograph
+  vec3 far_ = rough * 9.0 > ${MATT}.0 ? textureLod(uGloss, uSky * R, rough * 9.0 - ${MATT}.0).rgb : dome(R, rough * 9.0);
   #endif
   vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y; vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
@@ -296,7 +308,7 @@ const photo = (curved: boolean, fx = new THREE.Vector3(0, 1, 1), defines: Record
 });
 
 /** She is drawn, not photographed: her own way of taking the same light. */
-const figure = (fx: THREE.Vector3) => new THREE.ShaderMaterial({ vertexShader: VERT_LIT, fragmentShader: FIGURE(DOME), side: THREE.DoubleSide, uniforms: { ...uniforms(), uFx: { value: fx } } });
+const figure = (parts: number, palette: Hero["palette"]) => new THREE.ShaderMaterial({ defines: { PARTS: parts }, vertexShader: VERT_LIT, fragmentShader: FIGURE(DOME), side: THREE.DoubleSide, uniforms: { ...uniforms(), ...palette } });
 
 const HOME = `${import.meta.env.BASE_URL}city/`;
 async function file(name: string, again = true): Promise<Blob> {
@@ -380,12 +392,13 @@ export class City {
     const r = mulberry(77), rigid = photo(false), far = (g: THREE.BufferGeometry, cap: number) => { const p = new Pool(this.group, g, rigid, cap); p.cull = true; return p; };
     this.rain = this.addRain(r);
     this.group.add(heaven, this.hero.root, this.rain);
+    const small = onTrack(true); // the notes, the coins and the signs are all of one material: going from one to the next, nothing is set up anew
     this.pools = {
       ...parts(this.group, CITY_KIT, onTrack, 420, { strip: 0.14, car: 0.1, nose: NOSE, tail: NOSE, rim: 0.1, rimLamp: 0.1, joint2: 0.12, ramp: 0.2 }), flyover: far(flyover(), 100),
       ...Object.fromEntries([0, 1, 2, 3, 4, 5].flatMap((v) => { const near = far(tower(v), 110); return [[`tower${v}`, near], [`tower${v}Far`, near.plain(coarse(() => tower(v)), TOWER)]]; })),
-      ...Object.fromEntries(TONES.map((_, i) => [`note${i}`, new Pool(this.group, note(i), onTrack(true), 12, true)])),
-      coin: new Pool(this.group, coin(), onTrack(true), 110, true), line: new Pool(this.group, line(), onTrack(true), 60, true),
-      ...Object.fromEntries([2, 3, 1].map((tone, i) => [`cue${i}`, new Pool(this.group, cue(tone), onTrack(true), 24, true)])), // up, down, aside
+      ...Object.fromEntries(TONES.map((_, i) => [`note${i}`, new Pool(this.group, note(i), small, 12, true)])),
+      coin: new Pool(this.group, coin(), small, 110, true), line: new Pool(this.group, line(), small, 60, true),
+      ...Object.fromEntries([2, 3, 1].map((tone, i) => [`cue${i}`, new Pool(this.group, cue(tone), small, 24, true)])), // up, down, aside
       beam: new Pool(this.group, cone(), beam(), 160), flare: new Pool(this.group, new THREE.PlaneGeometry(1, 1), flare(), 900),
       glow: new Pool(this.group, new THREE.PlaneGeometry(1, 1), glow(), 500),
     } as Pools;

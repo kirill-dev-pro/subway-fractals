@@ -347,7 +347,7 @@ function report() {
     mode, metres: round(runner.s, 100), seconds: round(ran.ms / 1000, 5), fps: Math.round((ran.n * 1000) / ran.ms), late: Math.round((ran.late * 100) / ran.n),
     low: round(ran.low, 0.05), high: round(ran.high, 0.05), top: round(c.top, 0.05), whole: round(c.whole, 0.05), msaa: c.edges,
     hz: tick < Infinity ? Math.round(1000 / tick) : 0, page: `${innerWidth}x${innerHeight}`, phone: LITE ? 1 : 0, chip: stage.chip,
-    ...(c.price.length ? { cheap: round(c.price[0], 0.5), dear: round(c.price[1], 0.5) } : {}),
+    ...(c.price.length ? { cheap: round(c.price[0], 0.5), dear: round(c.price[1], 0.5) } : {}), native: c.native ? 1 : 0,
   });
 }
 function measure(now: number) {
@@ -363,7 +363,7 @@ function measure(now: number) {
   const hz = tick < Infinity ? ` · экран ${Math.round(1000 / tick)} Гц` : "";
   const run = ran.n > 30 ? `\nзабег: ${Math.round((ran.n * 1000) / ran.ms)} к/с · опоздало ${Math.round((ran.late * 100) / ran.n)} % кадров\nплотность в забеге ${ran.low.toFixed(2)}–${ran.high.toFixed(2)}` : "";
   const price = c.price.length ? `\nкадр стоит ${c.price[0].toFixed(1)}–${c.price[1].toFixed(1)} мс${c.top < c.whole ? ` · экран даёт ${c.whole.toFixed(2)}` : ""}` : "";
-  meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс${hz}\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}${c.edges ? " · MSAA" : ""}${price}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов${run}`;
+  meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс${hz}\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}${c.edges ? " · MSAA" : ""}${c.top < c.whole ? (c.native ? " · растянут игрой" : " · растянут браузером") : ""}${price}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов${run}`;
   said = now; drawn = 0; worst = 0;
 }
 /** The probe makes its own pictures, one after another, and the screen's turn is passed over meanwhile. */
@@ -570,6 +570,9 @@ if (import.meta.env.DEV) {
     set time(t: number) { time = t; },
     mode(m: Play) { mode = m; document.body.dataset.mode = m; },
     jump,
+    /** The last picture once more with nothing in it moved, for timing what it costs. */
+    again() { if (seen) stage.render(seen, 0, time); },
+    step,
   } });
 }
 requestAnimationFrame(frame);

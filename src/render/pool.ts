@@ -29,6 +29,10 @@ export class Pool {
    */
   shade: Pool | null = null;
   unseen = false;
+  /** Drawn for its depth before its colour: the order of its copies then spares nothing that is worth the sorting. */
+  deep = false;
+  /** How many copies there are to draw. */
+  get count() { return this.mesh.count; }
   private fx: THREE.InstancedBufferAttribute;
   private n = 0;
   private size: THREE.Sphere;
@@ -64,7 +68,7 @@ export class Pool {
     if (this.cull || this.far || this.shade) {
       const e = m.elements;
       ball.center.copy(this.size.center).applyMatrix4(m);
-      ball.radius = this.size.radius * Math.hypot(e[0], e[1], e[2]);
+      ball.radius = this.size.radius * Math.sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
       if (this.cull && !Pool.view.intersectsSphere(ball)) return;
       const away = ball.center.distanceTo(Pool.eye);
       if (this.shade && away < SHADOWS + ball.radius) this.shade.add(m, seed, lamps, bright, far);
@@ -75,8 +79,8 @@ export class Pool {
       }
     }
     if (this.n >= this.cap) return;
-    const at = m.elements, eye = Pool.eye;
-    this.away[this.n] = Math.hypot(at[12] - eye.x, at[13] - eye.y, at[14] - eye.z);
+    const at = m.elements, eye = Pool.eye, x = at[12] - eye.x, y = at[13] - eye.y, z = at[14] - eye.z;
+    this.away[this.n] = Math.sqrt(x * x + y * y + z * z);
     m.toArray(this.mesh.instanceMatrix.array as Float32Array, this.n * 16);
     this.fx.setXYZW(this.n++, seed, lamps, bright, far);
   }
@@ -87,11 +91,11 @@ export class Pool {
    */
   private sort() {
     const n = this.n, away = this.away, order = this.order;
-    if ((this.mesh.material as THREE.Material).transparent || !TUNE.order) return; // lights are laid over one another: their order is their own
+    if ((this.mesh.material as THREE.Material).transparent || !TUNE.order || this.unseen) return; // lights are laid over one another: their order is their own; and the sun asks for none
     let sorted = true, nearest = Infinity;
     for (let i = 0; i < n; i++) { if (i && away[i] < away[i - 1]) sorted = false; if (away[i] < nearest) nearest = away[i]; }
     this.mesh.renderOrder = n ? nearest : 0;
-    if (sorted) return;
+    if (sorted || (this.deep && TUNE.pre)) return;
     for (let i = 0; i < n; i++) order[i] = i;
     order.subarray(0, n).sort((a, b) => away[a] - away[b]);
     for (const [array, size] of [[this.mesh.instanceMatrix.array as Float32Array, 16], [this.fx.array as Float32Array, 4]] as const) {
@@ -102,6 +106,9 @@ export class Pool {
   flush() {
     this.sort();
     this.mesh.count = this.n;
+    // a pool with nothing in it is not looked at: asked to draw no copies, it would still be made ready for each pass
+    if (!this.unseen) this.mesh.visible = this.n > 0;
+    if (!this.n) return;
     this.mesh.instanceMatrix.clearUpdateRanges();
     this.mesh.instanceMatrix.addUpdateRange(0, this.n * 16);
     this.fx.clearUpdateRanges();

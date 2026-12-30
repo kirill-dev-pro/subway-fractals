@@ -89,8 +89,9 @@ export class Stage {
     this.post = new Post(gl);
     this.scene.add(world.group);
     this.setLight(0, 1);
-    this.solid = Object.values(world.pools).filter((p) => !p.unseen && (p.mesh.material as THREE.ShaderMaterial).fragmentShader?.includes("DEPTH_ONLY")).map((p) => p.mesh);
-    for (const m of this.solid) m.layers.enable(SOLID);
+    const solid = Object.values(world.pools).filter((p) => !p.unseen && (p.mesh.material as THREE.ShaderMaterial).fragmentShader?.includes("DEPTH_ONLY"));
+    for (const p of solid) { p.deep = true; p.mesh.layers.enable(SOLID); }
+    this.solid = solid.map((p) => p.mesh);
     this.edges();
     this.tune();
   }
@@ -100,7 +101,8 @@ export class Stage {
     this.gl.setPixelRatio(1);
     this.gl.setSize(Math.round(w * shown), Math.round(h * shown), false);
     this.post.size(this.made.x = Math.round(w * dpr), this.made.y = Math.round(h * dpr));
-    this.post.crisp.value = Math.min(1.2, (shown / dpr - 1) * 1.1);
+    // a phone's picture is enlarged whoever does it, the last pass or the browser: either way it is given back the edge that takes
+    this.post.crisp.value = Math.min(1.2, ((LITE ? Math.max(dpr, devicePixelRatio) : shown) / dpr - 1) * 1.1);
     this.camera.aspect = w / h;
   }
 
@@ -144,20 +146,40 @@ export class Stage {
    * nothing of the room left, since a chip with time to spare is slowed until its work fills it.
    * A device that makes the whole picture in time keeps all of it, and one that nearly does is
    * given nearly as long.
+   *
+   * A picture of fewer pixels than the screen has is enlarged: by the last pass, which works for
+   * every pixel of the screen however few the scene has, or by the browser, for nothing. `plain` is
+   * the fewest pixels timed the second way: where the last pass takes a good part of the time, that
+   * time is spent on pixels of the scene itself instead, which show more than its finer enlarging.
+   *
+   * `mid` is the time at `half` pixels to a point, between the two: a picture does not get dearer
+   * evenly with its pixels, and a line from the fewest to all of them gives up some that are there.
    */
-  spare(low: number, high: number) {
-    const d0 = this.bottom * this.bottom, d1 = this.whole * this.whole, b = (high - low) / (d1 - d0), a = low - b * d0;
-    this.price = [low, high];
-    this.top = this.whole;
-    if (b > 0 && high > HOLD) {
-      const may = COOL + (HOLD - COOL) * Math.max(0, 1 - (high - HOLD) / 4);
-      this.top = Math.min(this.whole, Math.max(this.bottom, Math.sqrt(Math.max(0, may - a) / b)));
+  spare(cost: { low: number; high: number; plain?: number; mid?: number; half?: number }) {
+    const { high, plain = 0, mid = 0, half = 0 } = cost;
+    const byBrowser = plain > 0 && TUNE.native && high > HOLD && plain <= cost.low * 0.94;
+    if (byBrowser) TUNE.native = false;
+    const low = byBrowser ? plain : cost.low;
+    const may = COOL + (HOLD - COOL) * Math.max(0, 1 - (high - HOLD) / 4);
+    // pixels against time, in steps from the fewest to all of them: the most pixels that still cost no more than may be spent
+    const steps: [number, number][] = [[this.bottom ** 2, low], ...(mid > 0 && half > this.bottom && half < this.whole ? [[half ** 2, Math.max(mid, low)] as [number, number]] : []), [this.whole ** 2, high]];
+    let most = this.whole ** 2;
+    if (high > HOLD) {
+      most = steps[0][0];
+      for (let i = 0; i + 1 < steps.length; i++) {
+        const [p0, t0] = steps[i], [p1, t1] = steps[i + 1];
+        if (may >= t1) most = p1; else if (may > t0) { most = p0 + ((may - t0) / (t1 - t0)) * (p1 - p0); break; } else break;
+      }
     }
+    this.price = [low, high];
+    this.top = Math.min(this.whole, Math.max(this.bottom, Math.sqrt(most)));
     if (this.top < this.whole) this.edged = false;
     this.density = ASKED ? this.top : Math.min(this.top, Math.max(this.bottom, Number(store.get("density")) || this.top));
     this.edges();
     this.resize();
   }
+  /** Whether a picture that takes so many milliseconds with all its pixels is made in time. */
+  holds(high: number) { return high <= HOLD; }
   /** The fewest pixels and all of them, for timing a picture at both. */
   get span() { return [this.bottom, this.whole]; }
   /** A phone's scene is made with as many looks at an edge as it has got to. */
@@ -165,7 +187,7 @@ export class Stage {
   /** What the last picture cost, for `?stats=1`. */
   get cost() {
     const { render } = this.gl.info, size = this.made;
-    return { width: size.x, height: size.y, density: this.density, top: this.top, whole: this.whole, price: this.price, triangles: render.triangles, calls: render.calls, edges: TUNE.samples };
+    return { width: size.x, height: size.y, density: this.density, top: this.top, whole: this.whole, price: this.price, triangles: render.triangles, calls: render.calls, edges: TUNE.samples, native: TUNE.native };
   }
 
   /** The light of a place: `depth` counts kilometres, and towards the end of each the next light comes on. */
