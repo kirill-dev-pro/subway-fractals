@@ -1,6 +1,8 @@
 # Subway Fractals
 
-Играть: https://kirill-dev-pro.github.io/subway-fractals/
+Играть: https://subway-fractals.openvapor.app, в библиотеке
+[OpenVapor](https://openvapor.app/game/subway-fractals) или на
+https://kirill-dev-pro.github.io/subway-fractals/
 
 Бесконечный раннер в браузере: механика Subway Surfers в городе, сложенном
 внутрь себя, где поезда идут по полу, стенам и потолку. Низ там, где ты едешь: с
