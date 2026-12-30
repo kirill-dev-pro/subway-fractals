@@ -111,6 +111,13 @@ body:not([data-screen="run"]) #pause { display: none; }
 #coins, #tempo { display: none; margin-top: 14px; font-size: calc(19px * var(--size)); font-weight: var(--semi); font-variant-numeric: tabular-nums; }
 #coins { align-items: center; gap: 10px; }
 #coins::before { content: ""; width: 13px; height: 13px; border-radius: 50%; background: #ffc531; box-shadow: inset 0 0 0 2.5px #b77a08; }
+#coins b { font-weight: inherit; min-width: 1.3em; }
+/* how many of the dozen that brings the music its next part are taken, in that part's colour */
+#pips { display: flex; gap: 3px; }
+#pips i { width: 5px; height: 10px; border-radius: 2px; background: rgb(255 255 255 / 0.28); box-shadow: 0 0 6px rgb(var(--shade) / 0.35); transition: background 0.15s, box-shadow 0.15s; }
+#pips i.on { background: var(--c); box-shadow: 0 0 8px var(--c); }
+#pips.go i { animation: taken 0.55s ease-out; }
+@keyframes taken { from { background: var(--was); box-shadow: 0 0 14px var(--was); transform: scaleY(1.6); } }
 #tempo { margin-top: 10px; font-size: calc(15px * var(--size)); font-weight: 500; color: var(--dim); }
 [data-mode="coins"] #coins { display: flex; }
 [data-mode="beat"] #tempo, [data-mode="list"] #tempo { display: block; }
@@ -130,6 +137,6 @@ body:not([data-screen="run"]) #pause { display: none; }
 }
 @media (max-height: 620px) { .keys { display: none; } }
 @media (max-height: 520px) { #modes span { display: none; } #modes label { flex: 0 1 auto; } h1 { font-size: calc(min(9vw, 15vh) * var(--size)); } main > button, .row { margin-top: 16px; } }
-@media (prefers-reduced-motion: reduce) { #groove.go { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #groove.go, #pips.go i { animation: none; } }
 #probe { position: fixed; inset: 0; z-index: 30; margin: 0; padding: max(12px, env(safe-area-inset-top)) 12px 12px; overflow: auto; background: rgb(0 0 0 / 0.86); color: #fff; font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
 #cost { position: fixed; right: max(8px, env(safe-area-inset-right)); top: calc(max(8px, env(safe-area-inset-top)) + 64px); z-index: 20; margin: 0; padding: 6px 9px; border-radius: 6px; background: rgb(0 0 0 / 0.62); color: #fff; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; white-space: pre; pointer-events: none; }

@@ -281,10 +281,11 @@ function hint() {
   if (key) { $("hint").children[0].textContent = key; $("hint").children[1].textContent = text; }
 }
 
-const hud = { score: $("score"), mult: $("mult"), charge: $("charge"), groove: $("groove"), parts: $("parts"), coins: $("coins"), tempo: $("tempo") };
+const hud = { score: $("score"), mult: $("mult"), charge: $("charge"), groove: $("groove"), parts: $("parts"), coins: $("coins"), pips: $("pips"), tempo: $("tempo") };
 /** Beats a minute, as they are heard. */
 const bpm = () => Math.round((60 / BEAT) * tempo);
-let shown = "";
+let shown = "", counted = -1;
+for (let i = 0; i < COINS_A_PART; i++) hud.pips.append(document.createElement("i"));
 for (const p of PARTS) { const i = document.createElement("i"); i.style.setProperty("--c", p.hex); i.title = p.name; hud.parts.append(i); }
 function paint() {
   hud.score.textContent = number.format(runner.score);
@@ -296,7 +297,16 @@ function paint() {
   if (hud.charge.parentElement!.classList.toggle("full", full) === full) $("charge-label").textContent = full ? "Доска: спасёт один раз" : "До доски";
   hud.groove.style.setProperty("--b", Math.exp(-(((runner.t + bank) / BEAT) % 1) * 5).toFixed(2));
   const more = mode === "coins" ? number.format(runner.coins) : mode === "beat" ? `${bpm()} уд/мин` : mode === "list" ? ((player?.deck ?? list.now)?.name ?? "") : "";
-  if (more !== shown) { shown = more; (mode === "coins" ? hud.coins : hud.tempo).textContent = more; }
+  if (more !== shown) { shown = more; (mode === "coins" ? hud.coins.children[0] : hud.tempo).textContent = more; }
+  if (mode === "coins" && runner.coins !== counted) {
+    // of the dozen that brings the music its next part, how many are taken; the dozen that is full goes out in the colour of the part it brought
+    const n = runner.coins % COINS_A_PART, part = Math.floor(runner.coins / COINS_A_PART), hex = (i: number) => PARTS[ORDER[i % ORDER.length]].hex;
+    const full = n === 0 && runner.coins > counted && part > 0;
+    counted = runner.coins;
+    hud.pips.style.setProperty("--c", hex(part));
+    [...hud.pips.children].forEach((el, i) => el.classList.toggle("on", i < n));
+    if (full) { hud.pips.style.setProperty("--was", hex(part - 1)); hud.pips.classList.remove("go"); void hud.pips.offsetWidth; hud.pips.classList.add("go"); }
+  }
 }
 /** Which parts of the music are in, and how far. */
 function parts() { [...hud.parts.children].forEach((el, i) => { (el as HTMLElement).dataset.l = String(music.levels[i]); }); }
