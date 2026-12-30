@@ -83,7 +83,7 @@ export async function probe(stage: Stage, game: { step: (now: number) => void; p
   await row("со сглаживанием краёв (MSAA)", () => { TUNE.samples = EDGES; }, mid);
   await row("без прохода глубины", () => { TUNE.pre = false; }, mid);
   await row(TUNE.native ? "картинку растягивает браузер" : "картинку растягивает игра", () => { TUNE.native = !TUNE.native; }, mid);
-  await row("без постобработки совсем", () => { TUNE.post = false; }, mid);
+  await row("сцена сразу на экран, без постобработки", () => { TUNE.post = false; }, mid);
   await row("без теней в углах", () => { TUNE.ao = false; }, mid);
   await row("без последнего сглаживания", () => { TUNE.smooth = false; }, mid);
   await row("без карты теней", () => { TUNE.shadow = false; }, mid);

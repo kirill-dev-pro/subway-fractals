@@ -74,6 +74,7 @@ void dissolve() { // whatever gets between the camera and the runner
     if (ign(gl_FragCoord.xy + 5.588 * floor(fract(uTime) * 60.0)) > smoothstep(1.3, 3.2, off)) discard;
   }
 }
+const vec2 SPIRAL[TAPS] = vec2[TAPS](${Array.from({ length: LITE ? 5 : 10 }, (_, i) => { const r = Math.sqrt((i + 0.5) / (LITE ? 5 : 10)); return `vec2(${(Math.cos(i * 2.4) * r).toFixed(6)}, ${(Math.sin(i * 2.4) * r).toFixed(6)})`; }).join(", ")});
 float sunlight(vec3 n, float soft) { // 1 in the sun, 0 in the shade
   vec3 c = (uShadowM * vec4(vP + n * 0.07 + uSun * 0.05, 1.0)).xyz * 0.5 + 0.5;
   float edge = max(abs(c.x - 0.5), abs(c.y - 0.5));
@@ -81,11 +82,8 @@ float sunlight(vec3 n, float soft) { // 1 in the sun, 0 in the shade
 #ifdef CUT_SUN
   return step(c.z - 0.0007, texture2D(uShadowT, c.xy).r);
 #endif
-  float a = ign(gl_FragCoord.xy) * 6.2832, sum = 0.0;
-  for (int i = 0; i < TAPS; i++) {
-    float r = sqrt((float(i) + 0.5) / float(TAPS)), t = float(i) * 2.4 + a;
-    sum += step(c.z - 0.0007, texture2D(uShadowT, c.xy + vec2(cos(t), sin(t)) * r * soft).r);
-  }
+  float a = ign(gl_FragCoord.xy) * 6.2832, sum = 0.0; vec2 t = vec2(cos(a), sin(a)) * soft; // the looks go round in a spiral, turned by a chance angle for every pixel
+  for (int i = 0; i < TAPS; i++) { vec2 e = SPIRAL[i]; sum += step(c.z - 0.0007, texture2D(uShadowT, c.xy + vec2(e.x * t.x - e.y * t.y, e.y * t.x + e.x * t.y)).r); }
   return mix(sum / float(TAPS), 1.0, smoothstep(0.42, 0.499, edge));
 }
 float footprint() { // the runner's own shadow shows where gravity will put them down
@@ -94,6 +92,7 @@ float footprint() { // the runner's own shadow shows where gravity will put them
   return smoothstep(1.15, 0.15, length(q - uUp * along)) * exp(along * 0.12);
 }
 float wavefront() {
+  if (uWavePower <= 0.0) return 0.0; // no wave is on its way most of the time
   float wv = length(vP - uWave.xyz) - uWave.w;
   return (exp(-abs(wv) * 0.35) + 0.25 * exp(min(wv, 0.0) * 0.06) * step(wv, 0.0)) * uWavePower;
 }`;

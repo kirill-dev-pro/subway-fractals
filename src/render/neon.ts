@@ -3,7 +3,7 @@ import { type Music, PARTS } from "../music/score";
 import { BEAT } from "../sim/runner";
 import { Geo, type Mat, NEON, type P3 } from "./geo";
 import { SKY } from "./lit";
-import { bendRigid, END, PACK, screened, U } from "./shader";
+import { bendRigid, END, FILM, PACK, screened, U } from "./shader";
 
 /** The colours of the six parts, and white after them. */
 export const TONES = PARTS.map((p) => new THREE.Color(p.hex));
@@ -83,7 +83,7 @@ export class Disc {
   private burst = new Float32Array(6);
   private u = {
     uSince: { value: this.since }, uLevel: { value: this.level }, uBurst: { value: this.burst }, uHit: { value: 0 }, uFade: { value: 1 }, uRate: { value: 1 / BEAT },
-    uTones, uTime: U.uTime, uSunCol: SKY.uSunCol, uGlow: U.uGlow, uNight: SKY.uNight,
+    uTones, uTime: U.uTime, uSunCol: SKY.uSunCol, uGlow: U.uGlow, uNight: SKY.uNight, ...FILM,
   };
   private m = new THREE.Matrix4();
 
@@ -186,7 +186,7 @@ export class Trail {
     for (let i = 0; i + 1 < MARKS; i++) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
     g.setIndex(index); g.setAttribute("position", this.pos); g.setAttribute("aAt", this.at);
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, ...screened, uniforms: { uTones, uTime: U.uTime },
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, ...screened, uniforms: { ...FILM, uTones, uTime: U.uTime },
       vertexShader: /* glsl */ `attribute vec2 aAt; varying vec2 vAt; void main() { vAt = aAt; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }`,
       fragmentShader: /* glsl */ `varying vec2 vAt; uniform vec3 uTones[7]; uniform float uTime; ${PACK}
         void main() {

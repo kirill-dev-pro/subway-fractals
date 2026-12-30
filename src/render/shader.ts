@@ -21,8 +21,16 @@ export const END = GONE[0] + 12, MELT = 44;
 /** How much of a thing on the track has come out of it that far along. */
 export function emerged(far: number) { const k = Math.min(1, Math.max(0, (END - far) / MELT)); return k * k * (3 - 2 * k); }
 
+/**
+ * What the film does to the light, for a picture that is drawn straight to the screen (see \`PACK\`): one
+ * over the picture's width and height, its exposure, a number that is another in every frame for the
+ * grain; how red, how dim and how much of a flash the frame is; the colour of the flash.
+ */
+export const FILM = { uFilm: { value: new THREE.Vector4(1, 1, 1, 0) }, uMood: { value: new THREE.Vector4() }, uShine: { value: new THREE.Color() } };
+
 /** Uniform objects shared by every material: set once a frame, seen by all. */
 export const U = {
+  ...FILM,
   uS: { value: 0 },
   uTime: { value: 0 },
   uBend: { value: new THREE.Vector2() },
@@ -173,12 +181,47 @@ function concrete(): THREE.DataTexture {
 const tex = { value: null as THREE.DataTexture | null };
 export const stains = () => { tex.value ??= concrete(); return tex; };
 
+/** The film and its print: what light becomes on the screen. AgX, after Troy Sobotka; printed with more contrast, cold shadows and warm lights. */
+export const DEVELOP = /* glsl */ `
+vec3 develop(vec3 v) {
+  v = mat3(0.842479062, 0.042328242, 0.042375655, 0.0784336, 0.878468636, 0.0784336, 0.079223745, 0.079166127, 0.879142974) * v;
+  v = clamp((log2(max(v, 1e-6)) + 12.47393) / 16.5, 0.0, 1.0);
+  vec3 a = v * v, b = a * a;
+  v = 15.5 * b * a - 40.14 * b * v + 31.96 * b - 6.868 * a * v + 0.4298 * a + 0.1191 * v - 0.00232;
+  v = pow(max(v, 0.0), vec3(1.22)); v = mix(vec3(dot(v, vec3(0.2126, 0.7152, 0.0722))), v, 1.36);
+  v = clamp(mat3(1.196879, -0.052896852, -0.052971636, -0.098020881, 1.15190313, -0.09804345, -0.099029744, -0.098961177, 1.151073673) * v, 0.0, 1.0);
+  float l = dot(v, vec3(0.3, 0.6, 0.1));
+  v = mix(v, v * v * (3.0 - 2.0 * v), 0.45);
+  return clamp(v * mix(vec3(0.86, 1.0, 1.16), vec3(1.07, 1.0, 0.9), smoothstep(0.08, 0.72, l)), 0.0, 1.0);
+}`;
+
 /**
  * Edges are averaged before the tone curve, and next to a sun or a lamp the average of light is all
  * light: the edge stays a stair. So everything is drawn squeezed below one and opened again by the
  * stage; light is added by `screened`, which cannot go past one.
  */
-export const PACK = /* glsl */ `vec3 pack(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }`;
+export const PACK = /* glsl */ `
+#ifdef DIRECT
+uniform vec4 uFilm, uMood; uniform vec3 uShine;
+${DEVELOP}
+vec3 pack(vec3 col) {
+  vec2 c = gl_FragCoord.xy * uFilm.xy - 0.5; float r2 = dot(c, c);
+  col = min(col, 30.0);
+  col = mix(col, vec3(dot(col, vec3(0.3, 0.5, 0.2))) * vec3(1.5, 0.3, 0.2), uMood.x * (0.3 + 1.4 * r2));
+  col *= (1.0 - 0.75 * r2) * (1.0 - uMood.y * 0.6);
+#if DIRECT == 1
+  col += uShine * uMood.z;
+#endif
+  col = develop(col * uFilm.z);
+#if DIRECT == 1
+  col += (fract(sin(dot(gl_FragCoord.xy + uFilm.w, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.045 * (1.0 - 0.6 * dot(col, vec3(0.3, 0.6, 0.1)));
+#endif
+  return col;
+}
+#else
+vec3 pack(vec3 c) { return c / (1.0 + max(c.r, max(c.g, c.b))); }
+#endif
+`;
 export const UNPACK = /* glsl */ `vec3 unpack(vec3 c) { return c / max(1.0 - max(c.r, max(c.g, c.b)), 0.012); }`;
 export const screened = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor } as const;
 

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { LITE, TUNE } from "./quality";
-import { UNPACK } from "./shader";
+import { DEVELOP, UNPACK } from "./shader";
 
 const QUAD = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const LEVELS = 5;
@@ -34,14 +34,7 @@ const CORNERS = /* glsl */ `varying vec2 vUv; ${DEPTH} uniform vec2 lens;
 const FINAL = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays, ao; uniform float time, pulse, red, flash, dim, rush, expo; uniform vec3 glow;
   ${DEPTH} ${HASH} ${UNPACK}
   #define RUN ${LITE ? 4 : 7}
-  vec3 film(vec3 v) { // AgX, after Troy Sobotka
-    v = mat3(0.842479062, 0.042328242, 0.042375655, 0.0784336, 0.878468636, 0.0784336, 0.079223745, 0.079166127, 0.879142974) * v;
-    v = clamp((log2(max(v, 1e-6)) + 12.47393) / 16.5, 0.0, 1.0);
-    vec3 a = v * v, b = a * a;
-    v = 15.5 * b * a - 40.14 * b * v + 31.96 * b - 6.868 * a * v + 0.4298 * a + 0.1191 * v - 0.00232;
-    v = pow(max(v, 0.0), vec3(1.22)); v = mix(vec3(dot(v, vec3(0.2126, 0.7152, 0.0722))), v, 1.36);
-    return mat3(1.196879, -0.052896852, -0.052971636, -0.098020881, 1.15190313, -0.09804345, -0.099029744, -0.098961177, 1.151073673) * v;
-  }
+  ${DEVELOP}
   void main() {
     vec2 c = vUv - 0.5; float r2 = dot(c, c);
     vec2 uv = vUv - c * (pulse * (0.35 * r2 + 0.03 * sin(length(c) * 40.0 - time * 30.0)) - 0.035 * (r2 - 0.25)); // a wide lens
@@ -59,11 +52,7 @@ const FINAL = /* glsl */ `varying vec2 vUv; uniform sampler2D t, bloom, rays, ao
     col *= 1.0 - 0.75 * r2;
     col *= 1.0 - dim * 0.6;
     col += glow * 0.8 * flash;
-    col = clamp(film(col * expo), 0.0, 1.0);
-    float l = dot(col, vec3(0.3, 0.6, 0.1));
-    col = mix(col, col * col * (3.0 - 2.0 * col), 0.45); // printed on film: more contrast, cold shadows, warm lights
-    col *= mix(vec3(0.86, 1.0, 1.16), vec3(1.07, 1.0, 0.9), smoothstep(0.08, 0.72, l));
-    col = clamp(col, 0.0, 1.0);
+    col = develop(col * expo);
     gl_FragColor = vec4(col, dot(col, vec3(0.299, 0.587, 0.114))); // how light it is, for the pass that smooths
   }`;
 
@@ -234,7 +223,7 @@ export class Post {
 
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera, sun: THREE.Vector2, solid: THREE.Mesh[]) {
     const gl = this.gl;
-    if (!TUNE.post) { gl.setRenderTarget(null); this.paint(scene, camera, solid); return; } // for the probe: the scene as it is, no film
+    if (!TUNE.post) { gl.setRenderTarget(null); this.paint(scene, camera, solid); return; } // straight to the screen: every surface has developed its own light
     gl.setRenderTarget(this.scene);
     this.paint(scene, camera, solid);
     gl.autoClear = false;

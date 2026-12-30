@@ -41,7 +41,9 @@ function strip() {
   }
   for (const x of [-0.85, 0.85]) {
     g.with(rust).box(x - 0.085, x + 0.085, 0.2, 0.222, -L, 0, M.rust, "y" + ends).box(x - 0.014, x + 0.014, 0.22, 0.33, -L, 0, M.rust, "yY" + ends).box(x - 0.038, x + 0.038, 0.32, 0.352, -L, 0, M.rust, "yY" + ends);
-    g.with(head).quad([x - 0.034, 0.36, 0], [x + 0.034, 0.36, 0], [x + 0.034, 0.36, -L], [x - 0.034, 0.36, -L], M.bright).quad([x - 0.038, 0.352, 0], [x - 0.034, 0.36, 0], [x - 0.034, 0.36, -L], [x - 0.038, 0.352, -L], M.bright).quad([x + 0.034, 0.36, 0], [x + 0.038, 0.352, 0], [x + 0.038, 0.352, -L], [x + 0.034, 0.36, -L], M.bright);
+    // the bright head of a rail is seven centimetres wide: from afar that is less than a pixel, and a bright line thinner than a pixel breaks into sparks. It is drawn wider there
+    const w = 0.034 * [1, 1.6, 2.8][Math.min(far(), 2)];
+    g.with(head).quad([x - w, 0.36, 0], [x + w, 0.36, 0], [x + w, 0.36, -L], [x - w, 0.36, -L], M.bright).quad([x - w - 0.004, 0.352, 0], [x - w, 0.36, 0], [x - w, 0.36, -L], [x - w - 0.004, 0.352, -L], M.bright).quad([x + w, 0.36, 0], [x + w + 0.004, 0.352, 0], [x + w + 0.004, 0.352, -L], [x + w, 0.36, -L], M.bright);
   }
   g.with(concrete).quad([-2, -0.5, -L], [2, -0.5, -L], [2, -0.5, 0], [-2, -0.5, 0], M.wall);
   for (const x of [-1.5, 1.5]) g.box(x - 0.25, x + 0.25, LOW, -0.5, -L, 0, M.wall, "Y"); // girders: their ends show from below wherever a track stops

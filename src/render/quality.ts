@@ -21,6 +21,8 @@ export const STATS = query.get("stats") === "1";
  * what each of them costs on the device at hand. Nothing in the game asks for it.
  */
 const off = new Set((query.get("off") ?? "").split(",")), on = new Set((query.get("on") ?? "").split(","));
+/** Whether the film was asked for or refused by hand, with `?on=post` or `?off=post`: then the device is not asked. */
+export const POSTED = off.has("post") || on.has("post");
 /** `?probe=1` measures on the device at hand what every part of the picture costs, and shows the list. */
 export const PROBE = query.get("probe") === "1";
 /**
@@ -40,6 +42,10 @@ export const EDGES = off.has("msaa") ? 0 : LITE ? 2 : 4;
  * before colour, so that a surface is worked out once for a pixel. `samples`: how many times an edge is
  * looked at. `plain`: surfaces in one colour. `things`: the track, the trains and the houses at all.
  * `native`: the last pass gives every pixel of the screen its own, whatever size the scene is made in.
+ * `post`: the scene is made in a picture of its own and developed after: the film, the bloom, the shade in
+ * corners, the last smoothing. Without it the scene is drawn straight to the screen and every surface
+ * develops its own light: there is no bloom then, no shade in corners and no smoothing, and on a phone
+ * a picture costs a fifth less, which is a third more pixels (`Stage.spare`).
  * `cut`: what is left out of a surface. `slant`: how many looks a picture seen from the side is given.
  *
  * A phone draws depth first: measured on one, that halves the time of a frame and changes no pixel.

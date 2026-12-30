@@ -287,15 +287,24 @@ const bpm = () => Math.round((60 / BEAT) * tempo);
 let shown = "", counted = -1;
 for (let i = 0; i < COINS_A_PART; i++) hud.pips.append(document.createElement("i"));
 for (const p of PARTS) { const i = document.createElement("i"); i.style.setProperty("--c", p.hex); i.title = p.name; hud.parts.append(i); }
+/**
+ * What is written over the picture is drawn by the page, and every time a word of it changes the page
+ * draws it again with the shadow it stands in: measured on a phone, a score that changed with every
+ * picture took a twentieth of all the chip did. So the numbers are written fifteen times a second, and
+ * only those that are other than they were; the dot that beats is moved, not drawn again.
+ */
+let painted = 0;
+const put = (el: Element, text: string) => { if (el.textContent !== text) el.textContent = text; };
 function paint() {
-  hud.score.textContent = number.format(runner.score);
-  hud.mult.classList.toggle("on", runner.mult > 1);
-  hud.mult.children[0].textContent = `×${runner.mult}`;
-  hud.mult.style.setProperty("--v", String(Math.min(1, runner.multT / 7)));
-  hud.charge.style.setProperty("--v", String(runner.charge / CHARGE));
-  const full = runner.charge >= CHARGE;
-  if (hud.charge.parentElement!.classList.toggle("full", full) === full) $("charge-label").textContent = full ? "Доска: спасёт один раз" : "До доски";
   hud.groove.style.setProperty("--b", Math.exp(-(((runner.t + bank) / BEAT) % 1) * 5).toFixed(2));
+  if (painted++ % 4) return;
+  put(hud.score, number.format(runner.score));
+  hud.mult.classList.toggle("on", runner.mult > 1);
+  put(hud.mult.children[0], `×${runner.mult}`);
+  hud.mult.style.setProperty("--v", Math.min(1, runner.multT / 7).toFixed(2));
+  hud.charge.style.setProperty("--v", (runner.charge / CHARGE).toFixed(2));
+  const full = runner.charge >= CHARGE;
+  if (hud.charge.parentElement!.classList.toggle("full", full) === full) put($("charge-label"), full ? "Доска: спасёт один раз" : "До доски");
   const more = mode === "coins" ? number.format(runner.coins) : mode === "beat" ? `${bpm()} уд/мин` : mode === "list" ? ((player?.deck ?? list.now)?.name ?? "") : "";
   if (more !== shown) { shown = more; (mode === "coins" ? hud.coins.children[0] : hud.tempo).textContent = more; }
   if (mode === "coins" && runner.coins !== counted) {
@@ -347,7 +356,7 @@ function report() {
     mode, metres: round(runner.s, 100), seconds: round(ran.ms / 1000, 5), fps: Math.round((ran.n * 1000) / ran.ms), late: Math.round((ran.late * 100) / ran.n),
     low: round(ran.low, 0.05), high: round(ran.high, 0.05), top: round(c.top, 0.05), whole: round(c.whole, 0.05), msaa: c.edges,
     hz: tick < Infinity ? Math.round(1000 / tick) : 0, page: `${innerWidth}x${innerHeight}`, phone: LITE ? 1 : 0, chip: stage.chip,
-    ...(c.price.length ? { cheap: round(c.price[0], 0.5), dear: round(c.price[1], 0.5) } : {}), native: c.native ? 1 : 0,
+    ...(c.price.length ? { cheap: round(c.price[0], 0.5), dear: round(c.price[1], 0.5) } : {}), native: c.native ? 1 : 0, film: c.direct ? 0 : 1,
   });
 }
 function measure(now: number) {
@@ -363,7 +372,7 @@ function measure(now: number) {
   const hz = tick < Infinity ? ` · экран ${Math.round(1000 / tick)} Гц` : "";
   const run = ran.n > 30 ? `\nзабег: ${Math.round((ran.n * 1000) / ran.ms)} к/с · опоздало ${Math.round((ran.late * 100) / ran.n)} % кадров\nплотность в забеге ${ran.low.toFixed(2)}–${ran.high.toFixed(2)}` : "";
   const price = c.price.length ? `\nкадр стоит ${c.price[0].toFixed(1)}–${c.price[1].toFixed(1)} мс${c.top < c.whole ? ` · экран даёт ${c.whole.toFixed(2)}` : ""}` : "";
-  meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс${hz}\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}${c.edges ? " · MSAA" : ""}${c.top < c.whole ? (c.native ? " · растянут игрой" : " · растянут браузером") : ""}${price}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов${run}`;
+  meter.textContent = `${Math.round((drawn * 1000) / (now - said))} к/с · худший кадр ${Math.round(worst)} мс${hz}\n${c.width}×${c.height} · плотность ${c.density.toFixed(2)} из ${c.top.toFixed(2)}${c.edges ? " · MSAA" : ""}${c.direct ? " · без постобработки" : ""}${c.top < c.whole ? (c.native && !c.direct ? " · растянут игрой" : " · растянут браузером") : ""}${price}\n${Math.round(c.triangles / 1000)} тыс. треугольников · ${c.calls} вызовов${run}`;
   said = now; drawn = 0; worst = 0;
 }
 /** The probe makes its own pictures, one after another, and the screen's turn is passed over meanwhile. */

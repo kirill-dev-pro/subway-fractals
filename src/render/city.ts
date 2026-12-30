@@ -162,7 +162,7 @@ void main() {
   else uv = at / max(vM.x, 0.05) + (vM.x > 1.9 && vM.x < 2.05 ? 0.0 : vFx.x * 37.0);
 
   bool bed = layer == ${BED}.0; // the painted bed has no picture of its own: its stone and its sleepers are taken from theirs
-  vec3 alb = pow(texture(uCol, vec3(uv, bed ? ${BALLAST}.0 : layer)).rgb, vec3(2.2)) * vC.rgb;
+  vec3 alb = texture(uCol, vec3(uv, bed ? ${BALLAST}.0 : layer)).rgb; alb *= alb * vC.rgb; // the pictures are kept as roots of their colours: see \`stack\`
   #ifdef CUT_NRM
   vec3 nr = vec3(0.5, 0.5, 0.6);
   #else
@@ -182,7 +182,7 @@ void main() {
    */
   float sunned = 1.0, sides = 0.0, sheen = 1.0; vec3 sideN = N;
   if (bed) {
-    float g = abs(fract(uv.y * 3.0) - 0.5), w = fwidth(uv.y * 3.0);
+    float g = abs(fract(uv.y * 3.0) - 0.5), w = 3.0 * (abs(du1.y) + abs(du2.y));
     float gap = mix(smoothstep(0.195 - w, 0.195 + w, g), 0.61, smoothstep(0.3, 0.8, w)); // how much of this pixel lies between sleepers
     vec3 along = B * inversesqrt(max(dot(B, B), 1e-12));
     float va = dot(along, V), sa = dot(along, uSun), high = max(dot(N, uSun), 0.02);
@@ -190,7 +190,7 @@ void main() {
     bool behind = va * sa > 0.0; // the sun at the back of the one who looks: shadows fall away, and the sides that are seen are lit
     float stoneLit = behind ? 1.0 - max(hid, dark) : max(0.0, 1.0 - dark - hid);
     float sideLit = behind ? min(abs(sa) / high, 4.0) * (1.0 - clamp(1.0 - 1.0 / max(reach, 1e-3), 0.0, 1.0)) : 0.0;
-    vec3 top = pow(texture(uCol, vec3(uv * 0.667, ${PALE}.0)).rgb, vec3(2.2)) * 1.05, side = top * hid;
+    vec3 top = textureGrad(uCol, vec3(uv * 0.667, ${PALE}.0), du1 * 0.667, du2 * 0.667).rgb; top *= top * 1.05; vec3 side = top * hid;
     alb *= mix(mix(0.68, 0.9, clamp((g - 0.195) / 0.305, 0.0, 1.0)), 0.8, smoothstep(0.3, 0.8, w)); // the stone lies a hand deep: less sky reaches it, least beside the sleepers
     vec3 inSun = mix(top * 0.75, side * sideLit + alb * stoneLit, gap);
     alb = mix(top, side + alb * (1.0 - hid), gap);
@@ -244,7 +244,7 @@ void main() {
   #ifdef CUT_SKY
   vec3 far_ = textureCube(uAround, uSky * R).rgb;
   #else // what is not smooth mirrors a sky so blurred that the cube holds all of it: only a smooth thing asks the photograph
-  vec3 far_ = rough * 9.0 > ${MATT}.0 ? textureLod(uGloss, uSky * R, rough * 9.0 - ${MATT}.0).rgb : dome(R, rough * 9.0);
+  vec3 far_; if (rough * 9.0 > ${MATT}.0) far_ = textureLod(uGloss, uSky * R, rough * 9.0 - ${MATT}.0).rgb; else far_ = dome(R, rough * 9.0);
   #endif
   vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y; vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
@@ -264,6 +264,7 @@ void main() {
   col *= 1.0 - 0.6 * foot;
 
   float keep = 1.0;
+  if (kind > 0.5) { // most of a picture is plain surface: it is not asked what else it might be
   if (kind == 1.0) { col = vec3(1.0, 0.93, 0.8) * (4.0 + 5.0 * uNight) * vFx.y; keep = 0.6; }
   else if (kind == 2.0) { col = uAccent * (2.2 + 2.0 * uNight) * vFx.y; keep = 0.7; }
   else if (kind == 5.0) { float on = step(0.5, fract(uTime * 1.6 + vP.z * 0.02)); col = col * 0.4 + vec3(1.0, 0.38, 0.03) * (0.12 + 6.0 * on); keep = 0.6; }
@@ -271,17 +272,18 @@ void main() {
   else if (kind == 4.0) col = vec3(0.004);
   else if (kind == 7.0) { col = vC.rgb * (2.4 + 2.2 * uNight) * vFx.y; keep = 0.45; }
   else if (kind == 16.0 && uNight > 0.02 && layer < 10.5) {
-    vec3 e = pow(texture(uCol, vec3(uv, layer + 4.0)).rgb, vec3(2.2));
+    vec3 e = textureGrad(uCol, vec3(uv, layer + 4.0), du1, du2).rgb; e *= e;
     vec2 room = floor(uv * 6.0 + 0.5) + floor(vFx.x * 97.0);
-    float few = 0.25 + 0.5 * uNight, small = smoothstep(0.3, 0.9, 6.0 * max(fwidth(uv.x), fwidth(uv.y))); // rooms smaller than a pixel: their mean, not one of them by chance
+    float few = 0.25 + 0.5 * uNight, small = smoothstep(0.3, 0.9, 6.0 * max(abs(du1.x) + abs(du2.x), abs(du1.y) + abs(du2.y))); // rooms smaller than a pixel: their mean, not one of them by chance
     col += e * mix(step(hash(room), few) * (0.5 + hash(room + 5.0)), few, small) * 1.1 * smoothstep(0.0, 0.5, uNight);
   } else if (kind == 16.0 && uNight > 0.02) {
     vec2 room = vec2(floor(uv.x * 14.0 / 2.0), floor(uv.y * 8.0)) + floor(vFx.x * 97.0);
-    float few = 0.32 * uNight, small = smoothstep(0.3, 0.9, 8.0 * max(fwidth(uv.x), fwidth(uv.y)));
+    float few = 0.32 * uNight, small = smoothstep(0.3, 0.9, 8.0 * max(abs(du1.x) + abs(du2.x), abs(du1.y) + abs(du2.y)));
     col += smoothstep(0.42, 0.2, nr.z) * mix(step(hash(room), few) * (0.25 + 0.5 * hash(room + 2.0)), few * 0.5, small) * vec3(0.95, 0.88, 0.7) * (0.7 + 0.5 * stain.r);
   } else if (kind == 17.0) { // a lit carriage behind the pane
     vec2 g = vL.zy + (R.zy - V.zy) * 0.25; float seat = smoothstep(1.98, 1.9, g.y) * 0.75, man = step(0.62, hash(vec2(floor(g.x / 0.7), floor(vFx.x * 50.0)))) * smoothstep(0.24, 0.18, length((vec2(fract(g.x / 0.7) - 0.5, g.y - 2.02)) * vec2(0.7, 0.62)));
     col += vec3(1.0, 0.9, 0.72) * (0.22 + 0.9 * uNight) * (1.0 - seat) * (1.0 - man * 0.9) * (0.7 + 0.5 * smoothstep(2.2, 2.6, g.y)) * step(0.3, vFx.y) * side;
+  }
   }
   col += vec3(0.75, 0.85, 1.0) * wavefront() * (0.25 + stain.r) * (0.35 + 0.65 * uNight) * (kind == 16.0 ? 0.5 : 1.0);
 
@@ -324,12 +326,16 @@ async function file(name: string, again = true): Promise<Blob> {
 }
 const picture = async (name: string) => createImageBitmap(await file(name), { colorSpaceConversion: "none" });
 /** Many pictures of one size, stacked. */
-async function stack(names: string[], size: number, gl: THREE.WebGLRenderer) {
+async function stack(names: string[], size: number, gl: THREE.WebGLRenderer, colour = false) {
   const data = new Uint8Array(size * size * 4 * names.length), pics = await Promise.all(names.map(picture));
   const c = new OffscreenCanvas(size, size).getContext("2d", { willReadFrequently: true })!;
   c.setTransform(1, 0, 0, -1, 0, size); // pictures start at the top, textures at the bottom
   pics.forEach((p, i) => { c.drawImage(p, 0, 0, size, size); data.set(c.getImageData(0, 0, size, size).data, size * size * 4 * i); });
   for (const p of pics) p.close();
+  if (colour) { // a colour is its picture to the power 2.2: kept to the power 1.1, a surface has only to square it
+    const root = Uint8Array.from({ length: 256 }, (_, v) => Math.round(255 * (v / 255) ** 1.1));
+    for (let i = 0; i < data.length; i += 4) { data[i] = root[data[i]]; data[i + 1] = root[data[i + 1]]; data[i + 2] = root[data[i + 2]]; }
+  }
   const t = new THREE.DataArrayTexture(data, size, size, names.length);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
@@ -376,7 +382,7 @@ export class City {
   static async load(gl: THREE.WebGLRenderer) {
     const size = LITE ? 512 : 1024, n = [...Array(12).keys()];
     const [col, nrm] = await Promise.all([
-      stack([...n.map((i) => `c${i}`), "e0", "e1", "e2"], size, gl), stack(n.map((i) => `n${i}`), size, gl), sky(0, gl),
+      stack([...n.map((i) => `c${i}`), "e0", "e1", "e2"], size, gl, true), stack(n.map((i) => `n${i}`), size, gl), sky(0, gl),
     ]);
     if (!(skies[0] instanceof THREE.Texture)) { skies[0] = undefined; throw new Error("no sky"); }
     C.uCol.value = col; C.uNrm.value = nrm;

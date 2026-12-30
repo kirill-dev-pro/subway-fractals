@@ -97,7 +97,7 @@ body:not([data-screen="run"]) #pause { display: none; }
 
 /* how the run keeps time: a dot that beats, the moves made in time running, and the six parts of the music */
 #groove { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: calc(19px * var(--size)); font-weight: var(--semi); color: var(--dim); transition: color 0.25s; }
-#groove::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: currentColor; transform: scale(calc(0.55 + 0.75 * var(--b, 0))); opacity: calc(0.45 + 0.55 * var(--b, 0)); }
+#groove::before { content: ""; width: 11px; height: 11px; border-radius: 50%; background: currentColor; transform: scale(calc(0.55 + 0.75 * var(--b, 0))); opacity: calc(0.45 + 0.55 * var(--b, 0)); will-change: transform, opacity; }
 #groove.on { color: #b6ff2e; }
 #groove.miss { color: #ff6a4d; }
 #groove.go { animation: pop 0.22s ease-out; transform-origin: left center; }

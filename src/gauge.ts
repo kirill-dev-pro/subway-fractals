@@ -1,9 +1,9 @@
-import { ASKED, LITE, TUNE } from "./render/quality";
+import { ASKED, LITE, POSTED, TUNE } from "./render/quality";
 import type { Stage } from "./render/scene";
 import { store } from "./store";
 
 /** Raised when a picture comes to cost something else: what was timed before is then timed anew. */
-const VERSION = 2;
+const VERSION = 3;
 const DAY = 86_400_000;
 
 /**
@@ -20,7 +20,7 @@ export function gauge(stage: Stage, game: { step: (now: number) => void; place: 
   const screen = `${VERSION}:${innerWidth}x${innerHeight}@${devicePixelRatio}`, [fewest, all] = stage.span;
   let known = false; // whether this screen was timed before with a picture made as it is made now
   try {
-    const kept = JSON.parse(store.get("price") ?? "null") as { screen: string; at: number; low: number; high: number; plain?: number; mid?: number; half?: number } | null;
+    const kept = JSON.parse(store.get("price") ?? "null") as { screen: string; at: number; low: number; high: number; plain?: number; mid?: number; half?: number; direct?: boolean } | null;
     known = kept?.screen === screen;
     if (kept && known && Date.now() - kept.at < DAY && kept.low > 0 && kept.high > 0) return stage.spare(kept);
   } catch { /* not what was put there: timed anew */ }
@@ -40,11 +40,18 @@ export function gauge(stage: Stage, game: { step: (now: number) => void; place: 
     return best;
   };
   const low = time(fewest), high = time(all);
-  // A device that cannot hold all its pixels is asked two things more: the fewest once again, handed to the browser to enlarge,
-  // and a picture halfway between the fewest and all, made the way that came out cheaper. The chip is warm by now.
+  // A phone that cannot hold all its pixels gives up the film for them: the scene is drawn straight to the screen, and it is
+  // timed anew that way, at the fewest pixels, halfway and at all of them. Any other device is asked two things more: the
+  // fewest once again, handed to the browser to enlarge, and a picture halfway, made the way that came out cheaper.
+  // The chip is warm by now.
   const cost: Parameters<Stage["spare"]>[0] = { low, high };
-  if (!stage.holds(high)) {
-    const native = TUNE.native, half = Math.sqrt((fewest * fewest + all * all) / 2);
+  const half = Math.sqrt((fewest * fewest + all * all) / 2);
+  if (!stage.holds(high) && LITE && !POSTED) {
+    TUNE.post = false; // from the most pixels down: a chip given less to do slows its clock, and is slow to raise it again
+    const most = time(all), middle = time(half), least = time(fewest);
+    Object.assign(cost, { direct: true, low: least, mid: middle, half, high: most });
+  } else if (!stage.holds(high)) {
+    const native = TUNE.native;
     if (native) { TUNE.native = false; cost.plain = time(fewest, 120); }
     TUNE.native = native && cost.plain! > low * 0.94;
     cost.mid = time(half, 120); cost.half = half;

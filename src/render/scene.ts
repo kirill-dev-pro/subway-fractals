@@ -12,7 +12,7 @@ import { ease, flareAt, hash, Pool } from "./pool";
 import { Post, SOLID } from "./post";
 import { store } from "../store";
 import { ASKED, CUTS, DENSITY, EDGES, LITE, STATS, TUNE } from "./quality";
-import { bend, bendRigid, emerged, END, LIGHTS, U } from "./shader";
+import { bend, bendRigid, emerged, END, FILM, LIGHTS, U } from "./shader";
 
 const LAMPS = LITE ? 5 : LIGHTS; // how many lights fall on a surface at once
 const SPOT = 0.86; // the cosine of half a headlight's cone: outside it there is none of its light
@@ -33,6 +33,12 @@ export interface View { track: Track; runner: Runner; music: Music; s: number; t
 const STEP = 0.25;
 /** Milliseconds between two pictures at sixty a second; a picture that takes nearly all of them is made in time, and one that takes two thirds leaves the chip room to cool. */
 const SLOT = 1000 / 60, HOLD = SLOT * 0.93, COOL = (SLOT * 2) / 3;
+/**
+ * The same room to cool for a scene drawn straight to the screen. Its timing tells more of what it takes: beside the
+ * film's own picture there is work in the phone that no timing of ours sees. Measured on one phone in watts, with
+ * the game playing itself, three quarters of the slot drawn straight took no more than two thirds took with the film.
+ */
+const BARE = SLOT * 0.75;
 export class Stage {
   readonly gl: THREE.WebGLRenderer;
   readonly post: Post;
@@ -124,7 +130,7 @@ export class Stage {
       if (this.tried < 60) { this.wait = Math.min(600, this.wait * 2); this.tried = Infinity; }
       this.sharpen(-STEP * (this.spent > 1 / 28 ? 3 : this.spent > 1 / 40 ? 2 : 1)); // far too slow: down by more than a step at once
     }
-    else if (this.calm > this.wait && (this.density < this.top || (LITE && EDGES > 0 && !this.edged && this.top === this.whole))) { this.sharpen(STEP); this.tried = 0; }
+    else if (this.calm > this.wait && (this.density < this.top || (LITE && EDGES > 0 && TUNE.post && !this.edged && this.top === this.whole))) { this.sharpen(STEP); this.tried = 0; }
   }
   private sharpen(by: number) {
     if (by > 0 && this.density >= this.top) this.edged = true;
@@ -154,17 +160,30 @@ export class Stage {
    *
    * `mid` is the time at `half` pixels to a point, between the two: a picture does not get dearer
    * evenly with its pixels, and a line from the fewest to all of them gives up some that are there.
+   *
+   * `direct` says the times are those of a scene drawn straight to the screen, with no film developed
+   * after it: a phone that cannot hold all its pixels with the film is timed that way and plays that
+   * way. Measured on one, the film with its bloom, its shade in corners and its smoothing took a
+   * fifth of the chip's work at any size, and the pixels that buys show more than they do.
    */
-  spare(cost: { low: number; high: number; plain?: number; mid?: number; half?: number }) {
-    const { high, plain = 0, mid = 0, half = 0 } = cost;
+  spare(cost: { low: number; high: number; plain?: number; mid?: number; half?: number; direct?: boolean }) {
+    if (cost.direct) TUNE.post = false;
+    const { high, plain = 0, half = 0 } = cost;
     const byBrowser = plain > 0 && TUNE.native && high > HOLD && plain <= cost.low * 0.94;
     if (byBrowser) TUNE.native = false;
-    const low = byBrowser ? plain : cost.low;
-    const may = COOL + (HOLD - COOL) * Math.max(0, 1 - (high - HOLD) / 4);
+    const low = Math.min(high, byBrowser ? plain : cost.low), mid = Math.min(high, cost.mid ?? 0);
+    // A phone that gave up the film for pixels works at its limit, and it was timed cold, a moment after the page opened:
+    // it gets its cool share whatever it can just manage. Timed cold, one made all its pixels in time, and warm it did not.
+    const hold = cost.direct ? BARE : HOLD, may = cost.direct ? BARE : COOL + (HOLD - COOL) * Math.max(0, 1 - (high - HOLD) / 4);
     // pixels against time, in steps from the fewest to all of them: the most pixels that still cost no more than may be spent
     const steps: [number, number][] = [[this.bottom ** 2, low], ...(mid > 0 && half > this.bottom && half < this.whole ? [[half ** 2, Math.max(mid, low)] as [number, number]] : []), [this.whole ** 2, high]];
     let most = this.whole ** 2;
-    if (high > HOLD) {
+    if (high > hold && cost.direct && steps.length === 3 && high > low) {
+      // on a phone the three times scatter by a fifth from one page load to the next, the one in the middle most:
+      // a straight line laid through all three is steadier than the two steps the answer falls between
+      const mean = (low + mid + high) / 3, centre = (steps[0][0] + steps[1][0] + steps[2][0]) / 3, slope = (high - low) / (steps[2][0] - steps[0][0]);
+      most = Math.min(most, Math.max(steps[0][0], centre + (may - mean) / slope));
+    } else if (high > hold) {
       most = steps[0][0];
       for (let i = 0; i + 1 < steps.length; i++) {
         const [p0, t0] = steps[i], [p1, t1] = steps[i + 1];
@@ -173,10 +192,10 @@ export class Stage {
     }
     this.price = [low, high];
     this.top = Math.min(this.whole, Math.max(this.bottom, Math.sqrt(most)));
-    if (this.top < this.whole) this.edged = false;
+    if (this.top < this.whole || !TUNE.post) this.edged = false;
     this.density = ASKED ? this.top : Math.min(this.top, Math.max(this.bottom, Number(store.get("density")) || this.top));
     this.edges();
-    this.resize();
+    this.tune();
   }
   /** Whether a picture that takes so many milliseconds with all its pixels is made in time. */
   holds(high: number) { return high <= HOLD; }
@@ -187,7 +206,7 @@ export class Stage {
   /** What the last picture cost, for `?stats=1`. */
   get cost() {
     const { render } = this.gl.info, size = this.made;
-    return { width: size.x, height: size.y, density: this.density, top: this.top, whole: this.whole, price: this.price, triangles: render.triangles, calls: render.calls, edges: TUNE.samples, native: TUNE.native };
+    return { width: size.x, height: size.y, density: this.density, top: this.top, whole: this.whole, price: this.price, triangles: render.triangles, calls: render.calls, edges: TUNE.samples, native: TUNE.native, direct: !TUNE.post };
   }
 
   /** The light of a place: `depth` counts kilometres, and towards the end of each the next light comes on. */
@@ -283,6 +302,10 @@ export class Stage {
     f.dim.value += ((runner.dead ? 0.6 : 0) - f.dim.value) * ease(3, dt);
     this.post.glow.value.copy(U.uGlow.value);
     this.post.expo.value = this.world.expo;
+    // a picture drawn straight to the screen is developed by its own surfaces: they are told what the last pass would have been
+    FILM.uFilm.value.set(1 / this.made.x, 1 / this.made.y, this.world.expo, (time % 1) * 61);
+    FILM.uMood.value.set(f.red.value, f.dim.value, this.flash, 0);
+    FILM.uShine.value.copy(U.uGlow.value).multiplyScalar(0.8);
     this.post.rush.value += ((runner.dead ? 0 : 1 - calm * 0.7) - this.post.rush.value) * ease(5, dt);
     this.post.render(this.scene, this.camera, this.sunAt.set(sun.x * 0.5 + 0.5, sun.y * 0.5 + 0.5), this.solid);
   }
@@ -292,7 +315,7 @@ export class Stage {
   /** The track, the trains and the houses: all that hides what lies behind it. */
   private solid: THREE.Mesh[] = [];
 
-  /** For the probe: the picture is made as `TUNE` says now, with `density` pixels to a point of the page. */
+  /** The picture is made as `TUNE` says now, with `density` pixels to a point of the page: for the probe, and when a device has been timed. */
   tune(density = this.density) {
     this.density = Math.min(devicePixelRatio, density);
     this.post.remake();
@@ -303,6 +326,13 @@ export class Stage {
       m.layers.set(TUNE.things ? 0 : 2); if (TUNE.things) m.layers.enable(SOLID);
     }
     this.world.slant(TUNE.slant);
+    // with no pass after it, every surface develops its own light: lights laid over the picture leave the flash and the grain to what is under them
+    this.scene.traverse((o) => {
+      const mat = (o as THREE.Mesh).material as THREE.ShaderMaterial | undefined;
+      if (!mat?.fragmentShader?.includes("vec3 pack(")) return;
+      const want = TUNE.post ? undefined : mat.transparent ? 2 : 1;
+      if (mat.defines.DIRECT !== want) { if (want) mat.defines.DIRECT = want; else delete mat.defines.DIRECT; mat.needsUpdate = true; }
+    });
     this.resize();
   }
   /** For the probe: what draws the picture, as the browser names it. */
